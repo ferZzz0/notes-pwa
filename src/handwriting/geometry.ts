@@ -46,7 +46,10 @@ export function normalizePiece(piece: Piece, advance?: number): Shape {
   const base = bottom < 0
     ? bodyEdge(body, box.y0, box.height, top / (top - bottom), piece.guides?.baseline, false) : box.y1;
   const sy = bodyHeight / Math.max(1, base - sourceTop);
-  const width = advance ?? Math.round(clamp(box.width * sy + 52, 180, upper ? 950 : 810));
+  const naturalWidth = box.width * sy + 52;
+  // Целый образец масштабируем пропорционально. Верхний предел оставляет
+  // место для двух букв в координатах OpenType даже при очень длинном росчерке.
+  const width = advance ?? Math.round(piece.whole ? Math.min(naturalWidth, 8192) : clamp(naturalWidth, 180, upper ? 950 : 810));
   const sx = (width - 52) / Math.max(1, box.width);
   const xOf = (x: number) => clamp(26 + (x - box.x0) * sx, -70, width + 70);
   function map([x, y]: Point): Point {

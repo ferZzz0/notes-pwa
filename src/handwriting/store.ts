@@ -1,9 +1,9 @@
 import { CORE_STEPS, PROMPTS, analyze, type Sample } from './practice';
 
 const TABLE = 'practice', META = 'course-1', FONT = 'font-1';
-const FONT_VERSION = 3;
-export const FAMILY = 'Notes Personal';
-type Progress = { revision: number; cursor: number; furthest: number; finished: boolean; fontVersion?: number };
+const FONT_VERSION = 4;
+const fontFamily = (id?: string) => id ? 'NotesPersonal-' + id : 'Notes Personal';
+type Progress = { revision: number; cursor: number; furthest: number; finished: boolean; fontVersion?: number; fontId?: string };
 type SavedSample = Sample & { draft?: Sample };
 const initial = (): Progress => ({ revision: 0, cursor: 0, furthest: 0, finished: false });
 let connection: Promise<IDBDatabase> | undefined;
@@ -32,7 +32,11 @@ let loadGeneration = 0;
 function setFace(next?: FontFace, buffer?: ArrayBuffer) {
   loadGeneration++;
   if (face) document.fonts.delete(face);
-  if (next) document.fonts.add(next);
+  const style = document.documentElement.style;
+  if (next) {
+    document.fonts.add(next);
+    style.setProperty('--personal-font-family', next.family);
+  } else style.removeProperty('--personal-font-family');
   face = next; bytes = buffer; embedded = undefined;
   notify();
 }
@@ -53,7 +57,7 @@ export function loadPersonalFont(refresh = false) {
     const generation = loadGeneration;
     const task = (async () => {
       const { buffer, progress } = await readFont();
-      const loaded = buffer ? await new FontFace(FAMILY, buffer).load() : undefined;
+      const loaded = buffer ? await new FontFace(fontFamily(progress?.fontId), buffer).load() : undefined;
       if (generation !== loadGeneration) return;
       setFace(loaded, buffer);
       if (progress?.finished && (progress.fontVersion ?? 1) < FONT_VERSION) {
@@ -78,11 +82,11 @@ export function watchPersonalFont() {
 
 export async function personalFontCSS() {
   await loadPersonalFont();
-  if (!bytes) return '';
-  const buffer = bytes;
+  if (!bytes || !face) return '';
+  const buffer = bytes, family = face.family;
   embedded ??= new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(`@font-face{font-family:"${FAMILY}";src:url("${reader.result}") format("opentype");}`);
+    reader.onload = () => resolve(`@font-face{font-family:${family};src:url("${reader.result}") format("opentype");}`);
     reader.onerror = () => { embedded = undefined; reject(reader.error); };
     reader.readAsDataURL(new Blob([buffer], { type: 'font/otf' }));
   });
@@ -161,11 +165,11 @@ export class PracticeSession {
     }
   }
 
-  private async write(cursor: number, words: Map<string, Sample>, font?: ArrayBuffer) {
+  private async write(cursor: number, words: Map<string, Sample>, font?: { buffer: ArrayBuffer; id: string }) {
     const db = await database();
     const revision = this.progress.revision;
     const next: Progress = { ...this.progress, revision: revision + 1, cursor, furthest: Math.max(cursor, this.furthest) };
-    if (font) { next.finished = true; next.fontVersion = FONT_VERSION; }
+    if (font) { next.finished = true; next.fontVersion = FONT_VERSION; next.fontId = font.id; }
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(TABLE, 'readwrite'), store = tx.objectStore(TABLE), check = store.get(META);
       let conflict = false;
@@ -179,7 +183,7 @@ export class PracticeSession {
             const saved = this.published[key];
             store.put(saved && !sample.accepted ? { ...saved, draft: sample } : sample, 'word:' + key);
           }
-          if (font) store.put(font, FONT);
+          if (font) store.put(font.buffer, FONT);
           store.put(next, META);
         } catch (error) { failure = error; tx.abort(); }
       };
@@ -223,15 +227,19 @@ export class PracticeSession {
 
   private async publish(cursor: number, words: Map<string, Sample>) {
     const samples = { ...(this.finished ? this.published : this.samples), ...Object.fromEntries(words) };
+    // Новое имя и в CSS, и внутри самого шрифта: открытая запись и экспорт
+    // переходят на одну и ту же версию рисунка.
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16).padStart(8, '0')).join('');
+    const family = fontFamily(id);
     const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
       const worker = new Worker(new URL('./fontWorker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => { worker.terminate(); if (typeof data === 'string') reject(new Error(data)); else resolve(data); };
       worker.onerror = () => { worker.terminate(); reject(new Error('Не получилось собрать шрифт. Попробуйте ещё раз.')); };
-      worker.postMessage({ samples, existing: this.finished });
+      worker.postMessage({ samples, existing: this.finished, familyName: family });
     });
-    const loaded = await new FontFace(FAMILY, buffer).load();
+    const loaded = await new FontFace(family, buffer).load();
     // Новый шрифт, подтверждённое слово и шаг меняются одной транзакцией.
-    await this.write(cursor, words, buffer);
+    await this.write(cursor, words, { buffer, id });
     this.published = samples;
     setFace(loaded, buffer);
     channel?.postMessage('ready');

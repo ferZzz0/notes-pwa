@@ -1,4 +1,4 @@
-import { bounds, hasLetterShape, writtenJoins, type Point, type Strokes } from './strokes.ts';
+import { bounds, hasLetterShape, inkGaps, writtenJoins, type Point, type Strokes } from './strokes.ts';
 import { groupStrokes } from './strokeGroups.ts';
 
 export { bounds, type Point, type Strokes } from './strokes.ts';
@@ -52,20 +52,14 @@ export function guideEdges(prompt: Prompt, height = PAD_HEIGHT, paperWidth = PAD
   return [left, ...divisions(chars, left, right), right];
 }
 
-export type Piece = { char: string; strokes: Strokes; guides?: ReturnType<typeof writingLines>; leftJoin?: Point; rightJoin?: Point };
+export type Piece = { char: string; strokes: Strokes; guides?: ReturnType<typeof writingLines>; leftJoin?: Point; rightJoin?: Point; whole?: boolean };
 export type Analysis = { cuts: number[]; pieces: Piece[]; complete: boolean };
 
 // Ищем узкое место между соседними буквами, обычно там проходит один
 // соединительный штрих. Границы можно поправить пальцем прямо на образце.
 function findCuts(chars: string[], strokes: Strokes, left: number, right: number) {
   if (chars.length === 1) return [];
-  const ranges = strokes.filter(s => s.length).map(s => bounds([s])).sort((a, b) => a.x0 - b.x0);
-  const gaps: { centre: number; width: number }[] = [];
-  let end = left;
-  for (const range of ranges) {
-    if (range.x0 > end) gaps.push({ centre: (end + range.x0) / 2, width: range.x0 - end });
-    end = Math.max(end, range.x1);
-  }
+  const gaps = inkGaps(strokes);
   if (gaps.length >= chars.length - 1) {
     return gaps.sort((a, b) => b.width - a.width).slice(0, chars.length - 1).map(gap => gap.centre).sort((a, b) => a - b);
   }

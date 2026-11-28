@@ -4,6 +4,7 @@ import { ALPHABET, PROMPTS, analyze, bounds, type Piece, type Point, type Sample
 import { JOIN_HEIGHT, PEN_WIDTH, join, normalizePiece } from './geometry.ts';
 import { JoinEvidence, writtenJoins, type GlyphEdges } from './joins.ts';
 import { joiningTable } from './joiningLayout.ts';
+import { collectReferenceLetters, type ReferenceLetter } from './referenceLetters.ts';
 
 function outline(strokes: Strokes) {
   const path = new Path();
@@ -21,14 +22,33 @@ function outline(strokes: Strokes) {
   return path;
 }
 
-export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps = PROMPTS.length): ArrayBuffer {
+// Когда целого отдельного образца нет, выбираем среди фрагментов слов.
+function representative(letters: Piece[]) {
+  const votes = new Map<number, number>();
+  const ranked = letters.map(p => {
+    const shape = normalizePiece(p);
+    const parts = shape.strokes.filter(line => {
+      const ink = bounds([line]);
+      return Math.max(ink.width, ink.height) > 2 * PEN_WIDTH;
+    }).length;
+    votes.set(parts, (votes.get(parts) ?? 0) + 1);
+    return { p, width: shape.width, parts };
+  }).sort((a, b) => a.width - b.width);
+  const middle = ranked[Math.floor(ranked.length / 2)];
+  const complete = ranked.filter(r => r.parts > middle.parts && votes.get(r.parts)! > ranked.length / 2);
+  return complete.length ? complete[Math.floor(complete.length / 2)] : middle;
+}
+
+export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps = PROMPTS.length, familyName = 'Notes Personal'): ArrayBuffer {
   const examples = new Map<string, Piece[]>(), pairs = new Map<string, { joined?: [Piece, Piece]; detached?: [Piece, Piece] }>();
+  const references = new Map<string, ReferenceLetter>();
   const evidence = new JoinEvidence();
   for (const [index, prompt] of PROMPTS.entries()) {
     const sample = samples[prompt.text];
     if (index >= requiredSteps && !sample?.accepted) continue;
     const analyzed = sample && analyze(prompt, sample);
     if (!sample?.accepted || !analyzed?.complete) throw new Error('Не завершён образец «' + prompt.text + '».');
+    collectReferenceLetters(references, sample, analyzed.pieces, prompt.separate);
     const joins = prompt.separate ? [] : writtenJoins(sample.strokes, analyzed.cuts);
     for (const [i, piece] of analyzed.pieces.entries()) {
       const list = examples.get(piece.char) ?? [];
@@ -60,10 +80,7 @@ export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps
       for (const line of shape.strokes) strokes.push(line.map(([px, py]) => [x + px, py]));
       const start: Point = [x + shape.entry[0], shape.entry[1]];
       if (i === 0) entry = start;
-      else if (evidence.connects(pieces[i - 1].char, p.char)) {
-        strokes.push(join(exit, start));
-        if (pieces[i - 1].rightJoin && p.leftJoin) joinHeights.push((exit[1] + start[1]) / 2);
-      }
+      else if (evidence.connects(pieces[i - 1].char, p.char)) strokes.push(join(exit, start));
       exit = [x + shape.exit[0], shape.exit[1]];
       x += shape.width + evidence.breakSpacing(p.char);
     }
@@ -76,34 +93,28 @@ export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps
   for (const char of ALPHABET + ALPHABET.toUpperCase()) {
     const letters = examples.get(char);
     if (!letters?.length) throw new Error('Нет образца буквы «' + char + '».');
-    const votes = new Map<number, number>();
-    const ranked = letters.map(p => {
-      const shape = normalizePiece(p);
-      const parts = shape.strokes.filter(line => {
-        const ink = bounds([line]);
-        return Math.max(ink.width, ink.height) > 2 * PEN_WIDTH;
-      }).length;
-      votes.set(parts, (votes.get(parts) ?? 0) + 1);
-      return { p, width: shape.width, parts };
-    }).sort((a, b) => a.width - b.width);
-    let middle = ranked[Math.floor(ranked.length / 2)];
-    // Старые ручные границы могут отсечь целую стойку. Если большинство
-    // образцов содержит больше крупных штрихов, берём один из них целиком.
-    const complete = ranked.filter(r => r.parts > middle.parts && votes.get(r.parts)! > ranked.length / 2);
-    if (complete.length) middle = complete[Math.floor(complete.length / 2)];
-    widths.set(char, middle.width);
-    ids.set(char, glyph('uni' + char.codePointAt(0)!.toString(16), [middle.p], char.codePointAt(0)));
+    const reference = references.get(char)?.piece;
+    const chosen = reference ? { p: reference, width: normalizePiece(reference).width } : representative(letters);
+    const unicode = char.codePointAt(0)!;
+    widths.set(char, chosen.width);
+    ids.set(char, glyph('uni' + unicode.toString(16), [chosen.p], unicode));
   }
   const substitutions = [...pairs].map(([key, pair], i) => {
-    const pieces = (evidence.connects(key[0], key[1]) ? pair.joined : pair.detached)!;
-    return { left: ids.get(key[0])!, right: ids.get(key[1])!, glyph: glyph('pair' + i, pieces) };
+    const connected = evidence.connects(key[0], key[1]);
+    const pieces = (connected ? pair.joined : pair.detached)!;
+    if (connected && pieces[0].rightJoin && pieces[1].leftJoin) {
+      const left = normalizePiece(pieces[0]), right = normalizePiece(pieces[1]);
+      joinHeights.push((left.exit[1] + right.entry[1]) / 2);
+    }
+    const forms = pieces.map(p => references.get(p.char)?.piece ?? p);
+    return { left: ids.get(key[0])!, right: ids.get(key[1])!, glyph: glyph('pair' + i, forms) };
   });
   // Для переходов между глифами берём привычную высоту стыка из написанных пар.
   joinHeights.sort((a, b) => a - b);
   const joinHeight = joinHeights[Math.floor(joinHeights.length / 2)] ?? JOIN_HEIGHT;
   const layout = joiningTable(edges, substitutions, evidence, joinHeight, (name, a, b) =>
     glyphs.push(new Glyph({ name, advanceWidth: 0, path: outline([join(a, b)]) })) - 1);
-  const font = new Font({ familyName: 'Notes Personal', styleName: 'Regular', unitsPerEm: 1000, ascender: 850, descender: -220, glyphs });
+  const font = new Font({ familyName, styleName: 'Regular', unitsPerEm: 1000, ascender: 850, descender: -220, glyphs });
   Object.assign(font.tables, { gsub: layout });
   return font.toArrayBuffer();
 }

@@ -7,6 +7,7 @@ import { BODY_HEIGHT, CAPITAL_HEIGHT, normalizePiece } from '../src/handwriting/
 import { buildPersonalFont } from '../src/handwriting/buildFont.ts';
 import { paperInput } from '../src/handwriting/paperInput.ts';
 import { penPath } from '../src/handwriting/pen.ts';
+import { collectReferenceLetters } from '../src/handwriting/referenceLetters.ts';
 
 function specimen(prompt, connects = () => true, joinLevel = 0.1) {
   const edges = guideEdges(prompt);
@@ -118,6 +119,44 @@ test('одноштриховая и двухштриховая «П» воспр
     const font = parse(buildPersonalFont(samples));
     assert.equal(font.charToGlyph('П').path.commands.filter(c => c.type === 'M').length, count);
   }
+});
+
+test('отдельно написанные «а» и «П» становятся формами для набора даже при других вариантах в словах', () => {
+  const samples = Object.fromEntries(PROMPTS.map(p => [p.text, specimen(p)]));
+  const loop = [[60, 88], [48, 84], [39, 90], [35, 106], [42, 116], [52, 112], [64, 95], [65, 89], [63, 105], [71, 114], [97, 116]];
+  samples['а'] = { accepted: true, strokes: [loop] };
+  const { text, letters } = peSpecimens()[1];
+  for (const line of letters[0]) for (const p of line) p[0] -= 24;
+  samples[text] = { accepted: true, strokes: letters.flat() };
+  const refs = new Map();
+  for (const prompt of PROMPTS) {
+    const s = samples[prompt.text];
+    collectReferenceLetters(refs, s, analyze(prompt, s).pieces, prompt.separate);
+  }
+  assert.deepEqual(refs.get('а').piece.strokes, [loop]);
+  assert.deepEqual(refs.get('П').piece.strokes, letters[0]);
+  const shape = normalizePiece(refs.get('а').piece);
+  const ink = bounds(shape.strokes);
+  assert.ok(Math.abs(ink.width / ink.height - bounds([loop]).width / bounds([loop]).height) < 0.002);
+
+  function contours(glyph, offset = 0) {
+    const paths = [];
+    for (const c of glyph.path.commands) {
+      if (c.type === 'M') paths.push([]);
+      paths.at(-1).push(Object.fromEntries(Object.entries(c).map(([k, value]) => [k, k.startsWith('x') ? value - offset : value])));
+    }
+    return paths;
+  }
+  const font = parse(buildPersonalFont(samples));
+  const pe = font.charToGlyph('П'), a = font.charToGlyph('а');
+  assert.equal(contours(pe).length, 3);
+  assert.equal(contours(a).length, 1);
+  const rule = font.substitution.getLigatures('liga', 'cyrl').find(r => String(r.sub) === String([pe.index, a.index]));
+  const pair = font.glyphs.get(rule.by);
+  assert.deepEqual(contours(pair).slice(0, 3), contours(pe));
+  assert.deepEqual(contours(pair, pe.advanceWidth).slice(3, 4), contours(a));
+  const edited = parse(buildPersonalFont({ ...samples, 'а': { accepted: true, strokes: [loop.map(([x, y]) => [x + (116 - y) / 2, y])] } }));
+  assert.notDeepEqual(contours(edited.charToGlyph('а')), contours(a));
 });
 
 test('каждая русская буква встречается хотя бы дважды в каждом регистре, у упражнений уникальные ключи', () => {

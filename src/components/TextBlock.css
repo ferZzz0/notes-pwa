@@ -143,7 +143,7 @@
 }
 
 .font-personal {
-  font-family: 'Notes Personal', 'Caveat Variable', cursive;
+  font-family: var(--personal-font-family, 'Notes Personal'), 'Caveat Variable', cursive;
   font-variant-ligatures: common-ligatures;
 }
 

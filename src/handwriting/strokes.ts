@@ -10,6 +10,17 @@ export function bounds(strokes: Strokes) {
   return { x0, x1, y0, y1, width: x1 - x0, height: y1 - y0 };
 }
 
+export function inkGaps(strokes: Strokes) {
+  const ranges = strokes.filter(s => s.length).map(s => bounds([s])).sort((a, b) => a.x0 - b.x0);
+  const gaps: { centre: number; width: number }[] = [];
+  let end = ranges[0]?.x0 ?? 0;
+  for (const range of ranges) {
+    if (range.x0 > end) gaps.push({ centre: (end + range.x0) / 2, width: range.x0 - end });
+    end = Math.max(end, range.x1);
+  }
+  return gaps;
+}
+
 export function hasLetterShape(strokes: Strokes) {
   const box = bounds(strokes);
   if (box.width < 2 || box.height < 5) return false;
