@@ -30,6 +30,96 @@ function specimen(prompt, connects = () => true, joinLevel = 0.1) {
   return { strokes, accepted: true };
 }
 
+function peSpecimens() {
+  const left = x => [[x + 9, 57], [x + 5, 90], [x, 148], [x + 2, 153]];
+  const right = x => [[x + 9, 58], [x + 5, 98], [x, 147], [x + 8, 142]];
+  const roof = (x, w) => [[x, 62], [x + 8, 56], [x + w, 57]];
+  const oval = (x, w) => Array.from({ length: 25 }, (_, i) => {
+    const t = Math.PI + i * Math.PI / 12;
+    return [x + w * (1 + Math.cos(t)) / 2, 105 + 48 * Math.sin(t)];
+  });
+  const er = x => [[x + 2, 154], [x + 10, 63], [x + 36, 58], [x + 46, 67], [x + 41, 89], [x + 6, 100]];
+  const body = x => [[x, 142], [x + 8, 87], [x + 29, 82], [x + 14, 140], [x + 35, 153], [x + 41, 136]];
+  return [
+    { text: 'Н О О П', letters: [
+      [[[8, 152], [16, 62], [11, 111], [46, 107], [50, 57], [42, 155]]],
+      [oval(66, 53)], [oval(134, 58)], [left(187), right(228), roof(207, 40)]
+    ] },
+    { text: 'П Р Р С', letters: [
+      [left(15), right(63), roof(31, 46)], [er(71)], [er(139)], [[[243, 62], [219, 58], [204, 82], [200, 125], [211, 150], [235, 145]]]
+    ] },
+    { text: 'Паша', letters: [
+      [left(23), right(67), roof(37, 44)], [body(77)], [body(150)], [body(213)]
+    ] }
+  ];
+}
+
+test('обе стойки и перекладина «П» остаются в своей букве даже рядом с наклонной соседней', () => {
+  for (const { text, letters } of peSpecimens()) {
+    const prompt = PROMPTS.find(p => p.text === text);
+    const sample = { strokes: letters.flat(), accepted: true };
+    const analysis = analyze(prompt, sample);
+    assert.ok(analysis.complete, text);
+    assert.deepEqual(analysis.pieces.map(p => p.strokes), letters, text);
+  }
+});
+
+test('шрифт прежнего и полного курса содержит три собственных контура «П» отдельно и в «Па»', () => {
+  const samples = Object.fromEntries(PROMPTS.map(p => [p.text, specimen(p)]));
+  for (const { text, letters } of peSpecimens()) samples[text] = { strokes: letters.flat(), accepted: true };
+  function outlines(glyph) { return glyph.path.commands.filter(c => c.type === 'M').length; }
+  const core = Object.fromEntries(PROMPTS.slice(0, CORE_STEPS).map(p => [p.text, samples[p.text]]));
+  assert.equal(outlines(parse(buildPersonalFont(core, CORE_STEPS)).charToGlyph('П')), 3);
+  const font = parse(buildPersonalFont(samples));
+  assert.equal(outlines(font.charToGlyph('П')), 3);
+  const pair = [...'Па'].map(c => font.charToGlyphIndex(c));
+  const rule = font.substitution.getLigatures('liga', 'cyrl').find(r => String(r.sub) === String(pair));
+  assert.equal(outlines(font.glyphs.get(rule.by)), 4);
+});
+
+test('поздняя перекладина и стойка, переходящая в «а», сохраняют ходы пера внутри слова', () => {
+  const { text, letters } = peSpecimens()[2], prompt = PROMPTS.find(p => p.text === text);
+  const [left, right, cap] = letters[0], suffix = letters.slice(1).flat(2);
+  for (const connects of [false, true]) {
+    const strokes = connects ? [left, [...right, ...suffix], cap] : [left, right, suffix, cap];
+    const a = analyze(prompt, { strokes });
+    assert.ok(a.complete);
+    const pe = a.pieces[0];
+    assert.deepEqual(pe.strokes[0], left);
+    assert.deepEqual(pe.strokes[1].slice(0, right.length), right);
+    assert.deepEqual(pe.strokes[2], cap);
+    assert.deepEqual(writtenJoins(strokes, a.cuts), [connects, true, true]);
+  }
+});
+
+test('прежняя ручная граница учитывается, а для отдельной буквы выбирается полный повторённый образец', () => {
+  const samples = Object.fromEntries(PROMPTS.map(p => [p.text, specimen(p)]));
+  for (const { text, letters } of peSpecimens()) samples[text] = { strokes: letters.flat(), accepted: true };
+  const old = samples['Н О О П'];
+  old.cuts = [58, 126.5, 201.5];
+  const row = PROMPTS.find(p => p.text === 'Н О О П');
+  assert.deepEqual(analyze(row, old).cuts, old.cuts);
+  assert.equal(analyze(row, old).pieces[3].strokes.length, 2);
+  const narrow = samples['П Р Р С'];
+  narrow.strokes = narrow.strokes.map(line => line.map(([x, y]) => [0.56 * x, y]));
+  const font = parse(buildPersonalFont(samples));
+  assert.equal(font.charToGlyph('П').path.commands.filter(c => c.type === 'M').length, 3);
+});
+
+test('одноштриховая и двухштриховая «П» воспроизводятся как написаны', () => {
+  for (const count of [1, 2]) {
+    const samples = Object.fromEntries(PROMPTS.map(p => [p.text, specimen(p)]));
+    for (const { text, letters } of peSpecimens()) {
+      const i = [...text.replaceAll(' ', '')].indexOf('П'), [left, right, cap] = letters[i];
+      const topAndRight = [...cap, ...right];
+      letters[i] = count === 1 ? [[...left.toReversed(), ...topAndRight]] : [left, topAndRight];
+      samples[text] = { strokes: letters.flat(), accepted: true };
+    }
+    const font = parse(buildPersonalFont(samples));
+    assert.equal(font.charToGlyph('П').path.commands.filter(c => c.type === 'M').length, count);
+  }
+});
+
 test('каждая русская буква встречается хотя бы дважды в каждом регистре, у упражнений уникальные ключи', () => {
   const written = PROMPTS.flatMap(lettersOf);
   for (const char of ALPHABET + ALPHABET.toUpperCase()) assert.ok(written.filter(c => c === char).length >= 2, char);

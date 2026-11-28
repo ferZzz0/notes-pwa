@@ -49,7 +49,7 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
         await loadPersonalFont();
         if (opened.needsUpgrade) {
           try { await upgradeSavedFont(); opened = await PracticeSession.open(); }
-          catch { if (active) setError('Не удалось обновить соединения. Сохранённый шрифт по-прежнему доступен.'); }
+          catch { if (active) setError('Не удалось обновить почерк. Сохранённый шрифт по-прежнему доступен.'); }
         }
       }
       if (active) setSession(opened);

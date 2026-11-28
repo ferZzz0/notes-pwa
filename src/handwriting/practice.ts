@@ -1,5 +1,7 @@
-export type Point = [number, number];
-export type Strokes = Point[][];
+import { bounds, hasLetterShape, writtenJoins, type Point, type Strokes } from './strokes.ts';
+import { groupStrokes } from './strokeGroups.ts';
+
+export { bounds, type Point, type Strokes } from './strokes.ts';
 export type Sample = { strokes: Strokes; paperHeight?: number; paperWidth?: number; cuts?: number[]; accepted?: boolean };
 export type Prompt = { text: string; separate: boolean; combination?: boolean };
 export const ALPHABET = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя';
@@ -50,22 +52,12 @@ export function guideEdges(prompt: Prompt, height = PAD_HEIGHT, paperWidth = PAD
   return [left, ...divisions(chars, left, right), right];
 }
 
-export function bounds(strokes: Strokes) {
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const stroke of strokes) for (const [x, y] of stroke) {
-    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
-    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-  }
-  return { x0, x1, y0, y1, width: x1 - x0, height: y1 - y0 };
-}
-
 export type Piece = { char: string; strokes: Strokes; guides?: ReturnType<typeof writingLines>; leftJoin?: Point; rightJoin?: Point };
 export type Analysis = { cuts: number[]; pieces: Piece[]; complete: boolean };
 
 // Ищем узкое место между соседними буквами, обычно там проходит один
 // соединительный штрих. Границы можно поправить пальцем прямо на образце.
-function findCuts(prompt: Prompt, strokes: Strokes, left: number, right: number) {
-  const chars = lettersOf(prompt);
+function findCuts(chars: string[], strokes: Strokes, left: number, right: number) {
   if (chars.length === 1) return [];
   const ranges = strokes.filter(s => s.length).map(s => bounds([s])).sort((a, b) => a.x0 - b.x0);
   const gaps: { centre: number; width: number }[] = [];
@@ -126,34 +118,51 @@ function slice(char: string, strokes: Strokes, left: number, right: number): Pie
   return out;
 }
 
-export function analyze(prompt: Prompt, sample: Sample): Analysis {
-  const chars = lettersOf(prompt), b = bounds(sample.strokes);
-  if (!Number.isFinite(b.x0)) return { cuts: guideEdges(prompt, sample.paperHeight, sample.paperWidth).slice(1, -1), pieces: [], complete: false };
-  const cuts = sample.cuts ?? findCuts(prompt, sample.strokes, b.x0, b.x1);
-  const pieces: Piece[] = chars.map((c, i) => prompt.separate ? { char: c, strokes: [] } :
-    slice(c, sample.strokes, cuts[i - 1] ?? -Infinity, cuts[i] ?? Infinity));
-  if (prompt.separate) for (const line of sample.strokes) {
+function splitAtCuts(chars: string[], strokes: Strokes, cuts: number[], separate: boolean) {
+  const pieces: Piece[] = chars.map((c, i) => separate ? { char: c, strokes: [] } :
+    slice(c, strokes, cuts[i - 1] ?? -Infinity, cuts[i] ?? Infinity));
+  if (separate) for (const line of strokes) {
     const box = bounds([line]);
     const i = cuts.findIndex(x => (box.x0 + box.x1) / 2 < x);
     pieces[i < 0 ? pieces.length - 1 : i].strokes.push(line);
   }
-  const guides = writingLines(sample.paperHeight ?? PAD_HEIGHT);
-  for (const piece of pieces) piece.guides = guides;
-  const complete = b.width >= chars.length * 4 && pieces.every(piece => hasLetterShape(piece.strokes));
-  return { cuts, pieces, complete };
+  return pieces;
 }
 
-function hasLetterShape(strokes: Strokes) {
-  const box = bounds(strokes);
-  if (box.width < 2 || box.height < 5) return false;
-  const points = strokes.flat(), axis = box.width >= box.height ? 0 : 1;
-  let a = points[0], b = a;
-  for (const p of points) {
-    if (p[axis] < a[axis]) a = p;
-    if (p[axis] > b[axis]) b = p;
+function splitAtPenLifts(chars: string[], strokes: Strokes, separate: boolean, cuts: number[], ink: ReturnType<typeof bounds>) {
+  if (strokes.length < 2 || chars.length < 2) return;
+  const joins = separate ? [] : writtenJoins(strokes, cuts), runs = [chars[0]];
+  for (let i = 1; i < chars.length; i++) {
+    if (joins[i - 1]) runs[runs.length - 1] += chars[i];
+    else runs.push(chars[i]);
   }
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  // Касание и прямая соединительная черта сами по себе не образуют букву.
-  const threshold = Math.hypot(dx, dy) * Math.max(0.7, Math.min(box.width, box.height) * 0.05);
-  return points.some(p => Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) > threshold);
+  if (runs.length < 2) return;
+  const grouped = groupStrokes(runs, strokes, [ink.x0, ...divisions(chars, ink.x0, ink.x1), ink.x1]);
+  if (!grouped || (!separate && writtenJoins(strokes, grouped.cuts).some(Boolean))) return;
+  const edges: number[] = [], pieces: Piece[] = [];
+  for (const [i, group] of grouped.groups.entries()) {
+    if (i) edges.push(grouped.cuts[i - 1]);
+    if (group.text.length === 1) {
+      pieces.push({ char: group.text, strokes: group.strokes });
+    } else {
+      const letters = [...group.text], b = bounds(group.strokes);
+      const internal = findCuts(letters, group.strokes, b.x0, b.x1);
+      edges.push(...internal);
+      pieces.push(...splitAtCuts(letters, group.strokes, internal, false));
+    }
+  }
+  if (edges.some((edge, i) => i > 0 && edge <= edges[i - 1]) || !pieces.every(p => hasLetterShape(p.strokes))) return;
+  return { cuts: edges, pieces };
+}
+
+export function analyze(prompt: Prompt, sample: Sample): Analysis {
+  const chars = lettersOf(prompt), b = bounds(sample.strokes);
+  if (!Number.isFinite(b.x0)) return { cuts: guideEdges(prompt, sample.paperHeight, sample.paperWidth).slice(1, -1), pieces: [], complete: false };
+  const cuts = sample.cuts ?? findCuts(chars, sample.strokes, b.x0, b.x1);
+  const grouped = !sample.cuts && splitAtPenLifts(chars, sample.strokes, prompt.separate, cuts, b);
+  const pieces = grouped ? grouped.pieces : splitAtCuts(chars, sample.strokes, cuts, prompt.separate);
+  const guides = writingLines(sample.paperHeight ?? PAD_HEIGHT);
+  for (const piece of pieces) piece.guides = guides;
+  const complete = b.width >= chars.length * 4 && (!!grouped || pieces.every(piece => hasLetterShape(piece.strokes)));
+  return { cuts: grouped ? grouped.cuts : cuts, pieces, complete };
 }

@@ -1,6 +1,6 @@
 import { Font, Glyph, Path } from 'opentype.js/dist/opentype.mjs';
 import { getStroke } from 'perfect-freehand';
-import { ALPHABET, PROMPTS, analyze, type Piece, type Point, type Sample, type Strokes } from './practice.ts';
+import { ALPHABET, PROMPTS, analyze, bounds, type Piece, type Point, type Sample, type Strokes } from './practice.ts';
 import { JOIN_HEIGHT, PEN_WIDTH, join, normalizePiece } from './geometry.ts';
 import { JoinEvidence, writtenJoins, type GlyphEdges } from './joins.ts';
 import { joiningTable } from './joiningLayout.ts';
@@ -76,8 +76,21 @@ export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps
   for (const char of ALPHABET + ALPHABET.toUpperCase()) {
     const letters = examples.get(char);
     if (!letters?.length) throw new Error('Нет образца буквы «' + char + '».');
-    const ranked = letters.map(p => ({ p, width: normalizePiece(p).width })).sort((a, b) => a.width - b.width);
-    const middle = ranked[Math.floor(ranked.length / 2)];
+    const votes = new Map<number, number>();
+    const ranked = letters.map(p => {
+      const shape = normalizePiece(p);
+      const parts = shape.strokes.filter(line => {
+        const ink = bounds([line]);
+        return Math.max(ink.width, ink.height) > 2 * PEN_WIDTH;
+      }).length;
+      votes.set(parts, (votes.get(parts) ?? 0) + 1);
+      return { p, width: shape.width, parts };
+    }).sort((a, b) => a.width - b.width);
+    let middle = ranked[Math.floor(ranked.length / 2)];
+    // Старые ручные границы могут отсечь целую стойку. Если большинство
+    // образцов содержит больше крупных штрихов, берём один из них целиком.
+    const complete = ranked.filter(r => r.parts > middle.parts && votes.get(r.parts)! > ranked.length / 2);
+    if (complete.length) middle = complete[Math.floor(complete.length / 2)];
     widths.set(char, middle.width);
     ids.set(char, glyph('uni' + char.codePointAt(0)!.toString(16), [middle.p], char.codePointAt(0)));
   }
