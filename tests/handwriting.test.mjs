@@ -4,6 +4,7 @@ import { parse } from 'opentype.js/dist/opentype.mjs';
 import { ALPHABET, PAD_HEIGHT, PROMPTS, analyze, bounds, guideEdges, lettersOf, writingLines } from '../src/handwriting/practice.ts';
 import { BODY_HEIGHT, CAPITAL_HEIGHT, normalizePiece } from '../src/handwriting/geometry.ts';
 import { buildPersonalFont } from '../src/handwriting/buildFont.ts';
+import { penPath } from '../src/handwriting/pen.ts';
 
 function specimen(prompt) {
   const edges = guideEdges(prompt);
@@ -38,6 +39,40 @@ test('пустой образец, точка, прямая линия и нез
   const partial = specimen(separate);
   partial.strokes.pop();
   assert.equal(analyze(separate, partial).complete, false);
+});
+
+test('широкая бумага вмещает слово целиком, а поворот сохраняет координаты старого образца и ручных границ', () => {
+  const prompt = PROMPTS.find(p => p.text === 'лилия');
+  const old = specimen(prompt);
+  const prior = analyze(prompt, old);
+  const wide = { ...old, paperHeight: PAD_HEIGHT, paperWidth: 940, cuts: prior.cuts };
+  assert.deepEqual(analyze(prompt, wide), prior);
+  const edges = guideEdges(prompt, PAD_HEIGHT, wide.paperWidth);
+  assert.ok(edges.at(-1) - edges[0] > wide.paperWidth * 0.85);
+  const moved = {
+    ...wide, cuts: wide.cuts.map(x => x + 500),
+    strokes: wide.strokes.map(line => line.map(([x, y]) => [x + 500, y]))
+  };
+  assert.ok(analyze(prompt, moved).complete);
+});
+
+test('след пера плавно проходит через образцы, сохраняя точку, концы штриха и границы маленьких петель', () => {
+  assert.equal(penPath([]), '');
+  assert.equal(penPath([[1.25, 2.5]]), 'M1.25,2.5l0.01 0');
+  assert.equal(penPath([[2, 3], [4, 7]]), 'M2,3L4,7');
+  const loop = [[2, 3], [2, 33], [32, 33], [32, 3], [2, 3]];
+  const segments = penPath(loop).split('C');
+  assert.equal(segments.shift(), 'M2,3');
+  assert.equal(segments.length, loop.length - 1);
+  segments.forEach((segment, i) => {
+    const coords = segment.split(' ').map(Number);
+    assert.deepEqual(coords.slice(4), loop[i + 1]);
+    for (const axis of [0, 1]) {
+      const min = Math.min(loop[i][axis], loop[i + 1][axis]) - 0.75, max = Math.max(loop[i][axis], loop[i + 1][axis]) + 0.75;
+      assert.ok([coords[axis], coords[axis + 2]].every(v => v >= min && v <= max));
+    }
+  });
+  assert.doesNotMatch(penPath([[1, 1], [1, 1], [2, 2]]), /NaN|Infinity/);
 });
 
 test('масштаб и положение каждого образца не меняют размер и соединения буквы', () => {

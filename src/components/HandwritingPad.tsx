@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type PointerEvent, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type Ref } from 'react';
 import { PAD_HEIGHT, PAD_WIDTH, guideEdges, lettersOf, writingLines, type Point, type Prompt, type Sample } from '../handwriting/practice';
+import { penPath } from '../handwriting/pen';
 
 export type PadHandle = { finish: () => void };
 type Props = {
@@ -11,18 +12,14 @@ type Props = {
   disabled: boolean;
   onWrite: (sample: Sample, redraw: boolean) => void;
 };
-type Mark = { pointer: number; original: Sample; points: Point[]; checkpoint: number };
-type Divider = { pointer: number; index: number; original: Sample; cuts: number[] };
+type Mark = { pointer: number; original: Sample; points: Point[]; checkpoint: number; inverse: DOMMatrix; tolerance: number };
+type Divider = { pointer: number; index: number; original: Sample; cuts: number[]; inverse: DOMMatrix };
 
-function pathOf(points: Point[]) {
-  if (!points.length) return '';
-  if (points.length === 1) return `M${points[0]}l0.01 0`;
-  return 'M' + points.join(' ');
-}
-
-function onPaper(e: globalThis.PointerEvent, rect: DOMRect, height: number): Point {
-  const axis = (d: number, size: number, max: number) => Math.round(4 * Math.max(0, Math.min(max, d * max / size))) / 4;
-  return [axis(e.clientX - rect.left, rect.width, PAD_WIDTH), axis(e.clientY - rect.top, rect.height, height)];
+function onPaper(e: globalThis.PointerEvent, inverse: DOMMatrix, width: number, height: number): Point {
+  const x = inverse.a * e.clientX + inverse.c * e.clientY + inverse.e;
+  const y = inverse.b * e.clientX + inverse.d * e.clientY + inverse.f;
+  const clip = (v: number, max: number) => Math.round(100 * Math.max(0, Math.min(max, v))) / 100;
+  return [clip(x, width), clip(y, height)];
 }
 
 export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled, onWrite }: Props) {
@@ -31,26 +28,14 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
   const frame = useRef(0), save = useRef(onWrite);
   save.current = onWrite;
   const [movingCuts, setMovingCuts] = useState<number[] | null>(null);
-  const [available, setAvailable] = useState(PAD_HEIGHT);
-  const height = mark.current?.original.paperHeight ?? sample.paperHeight ?? available;
+  const [aspect, setAspect] = useState(PAD_WIDTH / PAD_HEIGHT);
+  const paper = mark.current?.original ?? sample;
+  const height = paper.paperHeight ?? PAD_HEIGHT;
+  // Старые образцы занимали 360 единиц по горизонтали. Раскрываем бумагу
+  // вправо, сохраняя все их координаты, пропорции и ручные границы букв.
+  const width = Math.max(paper.paperWidth ?? PAD_WIDTH, Math.round(height * aspect));
   const guides = writingLines(height);
-  useLayoutEffect(() => {
-    const el = area.current!;
-    const size = () => {
-      const w = el.clientWidth;
-      if (!w) return;
-      const portrait = window.matchMedia('(orientation: portrait) and (max-width: 600px)').matches;
-      const room = portrait ? window.innerHeight - 410 : Math.min(300, window.innerHeight - 170);
-      const wordHeight = (PAD_WIDTH - 24) * 3 / (lettersOf(prompt).length * (prompt.separate ? 0.88 : 0.6));
-      setAvailable(Math.round(Math.max(150, Math.min(475, wordHeight, room * PAD_WIDTH / w))));
-    };
-    size();
-    const observer = new ResizeObserver(size);
-    observer.observe(el);
-    window.addEventListener('resize', size);
-    return () => { observer.disconnect(); window.removeEventListener('resize', size); };
-  }, [prompt]);
-  const edges = guideEdges(prompt, height);
+  const edges = guideEdges(prompt, height, width);
   const displayed = movingCuts ?? cuts;
   const chars = lettersOf(prompt);
 
@@ -70,6 +55,22 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
       save.current({ ...original, cuts, accepted: false }, true);
     }
   }, []);
+  useLayoutEffect(() => {
+    const el = area.current!;
+    let lastWidth = 0, lastHeight = 0;
+    function measure() {
+      const w = el.clientWidth, h = el.clientHeight;
+      if (!w || !h || (w === lastWidth && h === lastHeight)) return;
+      if (lastWidth) finish();
+      lastWidth = w;
+      lastHeight = h;
+      setAspect(w / h);
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [finish]);
   useImperativeHandle(ref, () => ({ finish }), [finish]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) finish(); };
@@ -84,15 +85,18 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
 
   function down(e: PointerEvent<SVGSVGElement>) {
     if (disabled || mark.current || divider.current || e.button !== 0) return;
-    const point = onPaper(e.nativeEvent, e.currentTarget.getBoundingClientRect(), height);
+    const matrix = e.currentTarget.getScreenCTM();
+    if (!matrix) return;
+    const inverse = matrix.inverse(), unitsPerPixel = Math.hypot(inverse.a, inverse.b);
+    const point = onPaper(e.nativeEvent, inverse, width, height);
     if (adjusting) {
       const index = cuts.reduce((best, x, i) => Math.abs(x - point[0]) < Math.abs(cuts[best] - point[0]) ? i : best, 0);
-      if (Math.abs(cuts[index] - point[0]) > 22) return;
-      divider.current = { pointer: e.pointerId, index, original: sample, cuts: [...cuts] };
+      if (Math.abs(cuts[index] - point[0]) > 22 * unitsPerPixel) return;
+      divider.current = { pointer: e.pointerId, index, original: sample, cuts: [...cuts], inverse };
     } else {
-      const original = { ...sample, paperHeight: height, accepted: false };
-      mark.current = { pointer: e.pointerId, original, points: [point], checkpoint: e.timeStamp };
-      preview.current?.setAttribute('d', pathOf([point]));
+      const original = { ...sample, paperHeight: height, paperWidth: width, accepted: false };
+      mark.current = { pointer: e.pointerId, original, points: [point], checkpoint: e.timeStamp, inverse, tolerance: 0.35 * unitsPerPixel };
+      preview.current?.setAttribute('d', penPath([point]));
       save.current({ ...original, strokes: [...original.strokes, [point]] }, false);
     }
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -101,21 +105,22 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
   function move(e: PointerEvent<SVGSVGElement>) {
     const split = divider.current, active = mark.current;
     if (split?.pointer === e.pointerId) {
-      const [x] = onPaper(e.nativeEvent, e.currentTarget.getBoundingClientRect(), height);
-      const left = split.cuts[split.index - 1] ?? 0, right = split.cuts[split.index + 1] ?? PAD_WIDTH;
+      const [x] = onPaper(e.nativeEvent, split.inverse, width, height);
+      const left = split.cuts[split.index - 1] ?? 0, right = split.cuts[split.index + 1] ?? width;
       split.cuts[split.index] = Math.max(left + 2, Math.min(right - 2, x));
       setMovingCuts([...split.cuts]);
     }
     if (!active || active.pointer !== e.pointerId) return;
-    const rect = e.currentTarget.getBoundingClientRect();
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
-    for (const event of events.length ? events : [e.nativeEvent]) {
-      const p = onPaper(event, rect, height), prev = active.points[active.points.length - 1];
-      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= 0.65) active.points.push(p);
-    }
+    const append = (event: globalThis.PointerEvent, tolerance: number) => {
+      const p = onPaper(event, active.inverse, width, height), prev = active.points[active.points.length - 1];
+      if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > tolerance) active.points.push(p);
+    };
+    for (const event of events) append(event, active.tolerance);
+    append(e.nativeEvent, e.type === 'pointerup' ? 0 : active.tolerance);
     if (!frame.current) frame.current = requestAnimationFrame(() => {
       frame.current = 0;
-      if (mark.current) preview.current?.setAttribute('d', pathOf(mark.current.points));
+      if (mark.current) preview.current?.setAttribute('d', penPath(mark.current.points));
     });
     if (e.timeStamp - active.checkpoint >= 120) {
       active.checkpoint = e.timeStamp;
@@ -128,19 +133,20 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
     finish();
   }
   return (
-    <div ref={area} className="handwriting-field"><svg className="handwriting-pad" viewBox={`0 0 ${PAD_WIDTH} ${height}`}
-      style={{ aspectRatio: `${PAD_WIDTH} / ${height}` }}
+    <div ref={area} className="handwriting-field" style={{ '--paper-aspect': Math.max(PAD_WIDTH / PAD_HEIGHT, (paper.paperWidth ?? PAD_WIDTH) / height) } as CSSProperties}>
+      <svg className="handwriting-pad" viewBox={`0 0 ${width} ${height}`}
+      style={{ aspectRatio: `${width} / ${height}` }}
       role="img" aria-label={`Поле для письма. Образец «${prompt.text}»`}
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up}>
       <g className="handwriting-ruling" aria-hidden="true">
-        <path d={`M0 ${guides.top}H${PAD_WIDTH}`} />
-        <path className="handwriting-baseline" d={`M0 ${guides.baseline}H${PAD_WIDTH}`} />
+        <path d={`M0 ${guides.top}H${width}`} />
+        <path className="handwriting-baseline" d={`M0 ${guides.baseline}H${width}`} />
       </g>
       <g className="handwriting-hints" aria-hidden="true">
-        {chars.map((c, i) => <text key={i} x={adjusting ? ((displayed[i - 1] ?? 0) + (displayed[i] ?? PAD_WIDTH)) / 2 : (edges[i] + edges[i + 1]) / 2} y="23">{c}</text>)}
+        {chars.map((c, i) => <text key={i} x={adjusting ? ((displayed[i - 1] ?? 0) + (displayed[i] ?? width)) / 2 : (edges[i] + edges[i + 1]) / 2} y="23">{c}</text>)}
       </g>
       <g className="handwriting-ink">
-        {(mark.current?.original.strokes ?? sample.strokes).map((stroke, i) => <path key={i} d={pathOf(stroke)} />)}
+        {(mark.current?.original.strokes ?? sample.strokes).map((stroke, i) => <path key={i} d={penPath(stroke)} />)}
         <path ref={preview} />
       </g>
       {adjusting && <g className="handwriting-dividers">{displayed.map((x, i) =>

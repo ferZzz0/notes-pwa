@@ -1,6 +1,6 @@
 export type Point = [number, number];
 export type Strokes = Point[][];
-export type Sample = { strokes: Strokes; paperHeight?: number; cuts?: number[]; accepted?: boolean };
+export type Sample = { strokes: Strokes; paperHeight?: number; paperWidth?: number; cuts?: number[]; accepted?: boolean };
 export type Prompt = { text: string; separate: boolean };
 export const ALPHABET = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя';
 export const PAD_WIDTH = 360, PAD_HEIGHT = 240;
@@ -33,11 +33,12 @@ function divisions(letters: string[], left: number, right: number) {
   return letters.slice(0, -1).map(c => left + (right - left) * (sum += weight(c)) / total);
 }
 
-export function guideEdges(prompt: Prompt, height = PAD_HEIGHT) {
+export function guideEdges(prompt: Prompt, height = PAD_HEIGHT, paperWidth = PAD_WIDTH) {
   const chars = lettersOf(prompt);
-  const spacing = height / 3 * (prompt.separate ? 0.98 : 0.75);
-  const width = Math.min(PAD_WIDTH - 24, chars.reduce((n, c) => n + weight(c), 0) * spacing);
-  const left = (PAD_WIDTH - width) / 2, right = left + width;
+  const usable = paperWidth - 24;
+  const spacing = Math.max(height / 3 * (prompt.separate ? 0.98 : 0.75), usable / (prompt.separate ? 4.5 : 5.3));
+  const width = Math.min(usable, chars.reduce((n, c) => n + weight(c), 0) * spacing);
+  const left = (paperWidth - width) / 2, right = left + width;
   return [left, ...divisions(chars, left, right), right];
 }
 
@@ -119,7 +120,7 @@ function slice(char: string, strokes: Strokes, left: number, right: number): Pie
 
 export function analyze(prompt: Prompt, sample: Sample): Analysis {
   const chars = lettersOf(prompt), b = bounds(sample.strokes);
-  if (!Number.isFinite(b.x0)) return { cuts: guideEdges(prompt, sample.paperHeight).slice(1, -1), pieces: [], complete: false };
+  if (!Number.isFinite(b.x0)) return { cuts: guideEdges(prompt, sample.paperHeight, sample.paperWidth).slice(1, -1), pieces: [], complete: false };
   const cuts = sample.cuts ?? findCuts(prompt, sample.strokes, b.x0, b.x1);
   const pieces: Piece[] = chars.map((c, i) => prompt.separate ? { char: c, strokes: [] } :
     slice(c, sample.strokes, cuts[i - 1] ?? -Infinity, cuts[i] ?? Infinity));

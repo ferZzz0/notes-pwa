@@ -56,6 +56,14 @@
   padding: 0;
   border-radius: 50%;
 }
+.handwriting-dialog .handwriting-turn {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding-inline: 10px;
+  white-space: nowrap;
+}
 .handwriting-dialog button svg {
   height: 19px;
   width: 19px;
@@ -94,9 +102,18 @@
 .handwriting-jump span { display: inline-flex; gap: 3px; align-items: center; }
 .handwriting-jump span svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .handwriting-jump:focus-within { outline: 2px solid var(--ink); border-radius: 5px; }
+.handwriting-field {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: var(--paper-aspect);
+  max-height: min(48dvh, 380px);
+}
 .handwriting-pad {
   display: block;
   width: 100%;
+  max-height: 100%;
   border-radius: 12px;
   outline: 1px solid var(--border);
   background: var(--paper);
@@ -105,7 +122,8 @@
 }
 .handwriting-ruling { fill: none; stroke: var(--primary-line); }
 .handwriting-baseline { stroke: var(--primary-line); }
-.handwriting-ink { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.handwriting-ink { fill: none; stroke: var(--ink); stroke-linecap: round; stroke-linejoin: round; }
+.handwriting-ink path { stroke-width: 3.6px; vector-effect: non-scaling-stroke; }
 .handwriting-hints { fill: var(--ink-muted); text-anchor: middle; font: 13px var(--ui-font); }
 .handwriting-dividers { fill: var(--ink); stroke: var(--ink); }
 .handwriting-dividers path { stroke-dasharray: 3 3; stroke-width: 1; }
@@ -136,6 +154,46 @@
 .handwriting-error { margin: 6px 0; color: var(--danger); }
 .handwriting-error button { margin: 4px 0; }
 
+.handwriting-dialog.is-wide {
+  width: min(980px, calc(100% - 24px - var(--safe-left) - var(--safe-right)));
+  height: min(540px, calc(100% - 24px - var(--safe-top) - var(--safe-bottom)));
+}
+.is-wide .handwriting-sheet {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 3px;
+  padding: 5px 12px 7px;
+}
+.is-wide .handwriting-overview { position: static; display: flex; align-items: center; gap: 14px; padding: 0; }
+.is-wide .handwriting-header { display: contents; }
+.is-wide .handwriting-header h1 { margin-right: 4px; font-size: 28px; white-space: nowrap; }
+.is-wide .handwriting-progress { flex: 1; margin: 0; }
+.is-wide .handwriting-turn { order: 1; }
+.is-wide .handwriting-close { order: 2; flex-shrink: 0; }
+.is-wide .handwriting-exercise {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(100px, 1fr) auto auto;
+  gap: 4px;
+  margin: 0;
+}
+.is-wide .handwriting-step { margin: 0; flex-wrap: nowrap; }
+.is-wide .handwriting-example { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; }
+.is-wide .handwriting-prompt { font-size: 13px; }
+.is-wide .handwriting-step h2 { font-size: 34px; }
+.is-wide .handwriting-field { height: 100%; min-height: 0; max-height: none; aspect-ratio: auto; }
+.is-wide .handwriting-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 6px; }
+.is-wide .handwriting-tools { order: -1; }
+.is-wide .handwriting-actions { margin: 0 0 0 auto; gap: 6px; }
+.is-wide .handwriting-actions > button { flex: auto; }
+.is-wide .handwriting-tip { margin: 0; font-size: 12px; }
+.is-wide .handwriting-footer { display: none; }
+
+@media (orientation: portrait) and (min-width: 601px) {
+  .handwriting-dialog:has(.handwriting-exercise) { width: min(820px, calc(100% - 24px - var(--safe-left) - var(--safe-right))); }
+}
 @media (orientation: portrait) and (max-width: 600px) {
   .handwriting-dialog {
     width: 100%;
@@ -146,23 +204,36 @@
     border-radius: 0;
     padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   }
-  .handwriting-sheet { min-height: 100%; display: flex; flex-direction: column; }
+  .handwriting-sheet { min-height: 100%; display: flex; flex-direction: column; padding: 0 12px 14px; }
+  .handwriting-dialog .handwriting-turn { display: inline-flex; }
   .handwriting-footer { margin-top: auto; }
+  /* Если автоповорот заблокирован, разворачиваем только мастер. Отступы от
+     выреза и домашней полоски поворачиваются вместе с системой координат. */
+  .handwriting-dialog.is-turned {
+    inset: 50% auto auto 50%;
+    width: 100dvh;
+    height: 100dvw;
+    max-height: none;
+    margin: 0;
+    transform: translate(-50%, -50%) rotate(90deg);
+    padding: var(--safe-right) var(--safe-bottom) var(--safe-left) var(--safe-top);
+  }
 }
 
 @media (max-width: 380px) {
-  .handwriting-sheet { padding: 0 12px 14px; }
+  .handwriting-header { gap: 5px; }
+  .handwriting-header h1 { font-size: 29px; }
+  .handwriting-dialog .handwriting-turn { gap: 4px; padding-inline: 8px; font-size: 12px; }
   .handwriting-tools { gap: 1px; }
 }
-@media (orientation: landscape) and (max-height: 520px) {
-  .handwriting-dialog { width: min(700px, calc(100% - 28px - var(--safe-left) - var(--safe-right))); }
-  .handwriting-sheet { display: grid; grid-template-columns: 1fr 2fr; gap: 0 20px; padding: 10px 16px; }
-  .handwriting-overview { align-self: start; top: 0; grid-column: 1; grid-row: 1; padding: 0; }
-  .handwriting-header h1 { font-size: 28px; }
-  .handwriting-close { flex-shrink: 0; }
-  .handwriting-exercise { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
-  .handwriting-exercise h2 { font-size: 32px; margin: 0 0 5px; }
-  .handwriting-footer { grid-column: 1; align-self: end; }
-  .handwriting-actions { flex-wrap: wrap; gap: 5px; }
-  .handwriting-done, .handwriting-error { grid-column: 1 / -1; }
+@media (orientation: landscape) and (max-height: 600px) {
+  .handwriting-dialog.is-wide {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  }
 }
