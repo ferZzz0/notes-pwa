@@ -61,6 +61,7 @@ export function Paper({ ref, display, left, right }: Props) {
           style={{ background: `linear-gradient(to right, ${left ?? 'var(--paper)'} 50%, ${right ?? 'var(--paper)'} 50%)` }}
         />
       )}
+      {display !== 'both' && <div className="viewport-paper-edge" />}
       <div ref={spine} className="paper-spine" />
     </div>
   );

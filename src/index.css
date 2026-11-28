@@ -5,6 +5,8 @@
      приложения (--brand, синий; свой — в настройках главного меню, theme.ts),
      их оттенки получаются из него */
   --paper: #fffdf6;
+  /* Фон окна вокруг открытого листа, в том числе под строкой состояния iOS. */
+  --viewport-paper: var(--paper);
   --brand: #24398c;
   --ink: var(--brand);
   --ink-muted: color-mix(in srgb, var(--brand) 55%, transparent);
@@ -97,12 +99,13 @@
    масштаб (Canvas) */
 html {
   touch-action: pan-x pan-y;
+  background-color: var(--viewport-paper);
 }
 
 body {
   margin: 0;
   min-height: 100dvh;
-  background: var(--paper);
+  background-color: var(--viewport-paper);
   color: var(--text);
   /* Страница не прокручивается и не «пружинит»: двигается только
      полотно с тетрадью (Canvas) */

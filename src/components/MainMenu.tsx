@@ -120,6 +120,7 @@ export function MainMenu({ notebooks, onOpen, onDay, onCreate, onRename, onChang
         </section>
       </div>
 
+      <div className="viewport-paper-edge" aria-hidden="true" />
       {/* Настройки приложения — справа вверху */}
       <HandwritingMenuButton />
       <AppSettings />

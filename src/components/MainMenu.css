@@ -21,6 +21,11 @@
   margin: 0 auto;
 }
 
+/* При прокрутке заголовки и обложки проходят поверх фона. */
+.main-menu > .viewport-paper-edge {
+  z-index: -1;
+}
+
 @media (orientation: landscape) {
   .main-menu-content {
     grid-template-columns: 1fr 1fr;

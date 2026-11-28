@@ -9,6 +9,17 @@
 
   position: fixed;
   inset: 0;
+  background-color: var(--viewport-paper);
+}
+
+/* Safari берёт цвет верхней кромки и из закреплённого фона. Когда системная
+   строка вынесена за viewport, у неё нулевой inset, но край окна остаётся. */
+.viewport-paper-edge {
+  position: fixed;
+  inset: 0 0 auto;
+  height: max(12px, var(--safe-top));
+  background-color: var(--viewport-paper);
+  pointer-events: none;
 }
 
 @media (max-width: 360px) {
