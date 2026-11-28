@@ -84,7 +84,7 @@ function findCuts(chars: string[], strokes: Strokes, left: number, right: number
   });
 }
 
-function slice(char: string, strokes: Strokes, left: number, right: number): Piece {
+export function sliceLetter(char: string, strokes: Strokes, left: number, right: number): Piece {
   const out: Piece = { char, strokes: [] };
   for (const stroke of strokes) {
     let line: Point[] | undefined;
@@ -114,7 +114,7 @@ function slice(char: string, strokes: Strokes, left: number, right: number): Pie
 
 function splitAtCuts(chars: string[], strokes: Strokes, cuts: number[], separate: boolean) {
   const pieces: Piece[] = chars.map((c, i) => separate ? { char: c, strokes: [] } :
-    slice(c, strokes, cuts[i - 1] ?? -Infinity, cuts[i] ?? Infinity));
+    sliceLetter(c, strokes, cuts[i - 1] ?? -Infinity, cuts[i] ?? Infinity));
   if (separate) for (const line of strokes) {
     const box = bounds([line]);
     const i = cuts.findIndex(x => (box.x0 + box.x1) / 2 < x);

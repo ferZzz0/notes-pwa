@@ -25,7 +25,7 @@ function bodyEdge(lines: Strokes, min: number, height: number, fraction: number,
 
 // Нормализуем каждую букву отдельно, включая буквы в связках. Масштаб
 // движения пальца и размер экрана не должны менять высоту букв в тексте.
-export function normalizePiece(piece: Piece, advance?: number): Shape {
+export function normalizePiece(piece: Piece, joinHeights?: { entry?: number; exit?: number }): Shape {
   const { char, strokes } = piece;
   const upper = char === char.toUpperCase(), accented = /[ёЁйЙ]/.test(char);
   const main = strokes.reduce((best, line) => {
@@ -49,7 +49,7 @@ export function normalizePiece(piece: Piece, advance?: number): Shape {
   const naturalWidth = box.width * sy + 52;
   // Целый образец масштабируем пропорционально. Верхний предел оставляет
   // место для двух букв в координатах OpenType даже при очень длинном росчерке.
-  const width = advance ?? Math.round(piece.whole ? Math.min(naturalWidth, 8192) : clamp(naturalWidth, 180, upper ? 950 : 810));
+  const width = Math.round(piece.whole ? Math.min(naturalWidth, 8192) : clamp(naturalWidth, 180, upper ? 950 : 810));
   const sx = (width - 52) / Math.max(1, box.width);
   const xOf = (x: number) => clamp(26 + (x - box.x0) * sx, -70, width + 70);
   function map([x, y]: Point): Point {
@@ -70,9 +70,10 @@ export function normalizePiece(piece: Piece, advance?: number): Shape {
   function anchor(left: boolean): Point {
     const captured = left ? piece.leftJoin : piece.rightJoin;
     if (captured) return map(captured);
+    const height = (left ? joinHeights?.entry : joinHeights?.exit) ?? JOIN_HEIGHT;
     let nearest = contours[0][0], best = Infinity;
     for (const line of contours.slice(0, body.length)) for (const p of line) {
-      const score = (left ? Math.abs(p[0]) : Math.abs(width - p[0])) + Math.abs(p[1] - JOIN_HEIGHT) * 0.3;
+      const score = (left ? Math.abs(p[0]) : Math.abs(width - p[0])) + Math.abs(p[1] - height) * 0.3;
       if (score < best) { nearest = p; best = score; }
     }
     return nearest;
