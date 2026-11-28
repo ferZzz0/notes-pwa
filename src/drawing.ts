@@ -76,7 +76,7 @@ export function splitAtPageEdges(points: InkPoint[], display: Sheets): InkPart[]
 
 // Убираем лишние отсчёты до записи в localStorage. Ошибка ограничена в
 // экранных пикселях, в том числе для изменения нажима на прямой линии.
-export function simplifyInk(points: InkPoint[], tolerance: number, size: number): InkPoint[] {
+export function simplifyInk<T extends InkPoint>(points: T[], tolerance: number, size: number): T[] {
   if (points.length < 3) return points;
   const keep = new Uint8Array(points.length);
   const last = points.length - 1;

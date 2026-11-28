@@ -93,7 +93,7 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
     } else {
       const original = { ...sample, paperHeight: height, paperWidth: width, accepted: false };
       mark.current = { pointer: e.pointerId, original, points: [point], checkpoint: e.timeStamp, input };
-      preview.current?.setAttribute('d', penPath([point]));
+      preview.current?.setAttribute('d', penPath([point], height));
       save.current({ ...original, strokes: [...original.strokes, [point]] }, false);
     }
     surface.setPointerCapture(e.pointerId);
@@ -118,7 +118,7 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
     append(e.nativeEvent, e.type === 'pointerup' ? 0 : tolerance);
     if (!frame.current) frame.current = requestAnimationFrame(() => {
       frame.current = 0;
-      if (mark.current) preview.current?.setAttribute('d', penPath(mark.current.points));
+      if (mark.current) preview.current?.setAttribute('d', penPath(mark.current.points, mark.current.original.paperHeight));
     });
     if (e.timeStamp - active.checkpoint >= 120) {
       active.checkpoint = e.timeStamp;
@@ -144,7 +144,7 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
             {chars.map((c, i) => <text key={i} x={adjusting ? ((displayed[i - 1] ?? 0) + (displayed[i] ?? width)) / 2 : (edges[i] + edges[i + 1]) / 2} y="23">{c}</text>)}
           </g>
           <g className="handwriting-ink">
-            {(mark.current?.original.strokes ?? sample.strokes).map((stroke, i) => <path key={i} d={penPath(stroke)} />)}
+            {(mark.current?.original.strokes ?? sample.strokes).map((stroke, i) => <path key={i} d={penPath(stroke, height)} />)}
             <path ref={preview} />
           </g>
           {adjusting && <g className="handwriting-dividers">{displayed.map((x, i) =>

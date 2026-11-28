@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parse } from 'opentype.js/dist/opentype.mjs';
+import { parse, Path } from 'opentype.js/dist/opentype.mjs';
 import { ALPHABET, PAD_HEIGHT, PROMPTS, analyze, bounds, guideEdges, lettersOf, writingLines } from '../src/handwriting/practice.ts';
 import { BODY_HEIGHT, CAPITAL_HEIGHT, normalizePiece } from '../src/handwriting/geometry.ts';
 import { buildPersonalFont } from '../src/handwriting/buildFont.ts';
@@ -102,6 +102,37 @@ test('след пера плавно проходит через образцы,
     }
   });
   assert.doesNotMatch(penPath([[1, 1], [1, 1], [2, 2]]), /NaN|Infinity/);
+});
+
+test('медленная диагональ из целочисленных касаний сглаживается между пикселями при разном размере бумаги', () => {
+  for (const scale of [1, 3]) {
+    const touches = Object.freeze(Array.from({ length: 161 }, (_, x) => Object.freeze([scale * x, scale * Math.round(x * 0.15)])));
+    const path = Path.fromSVG(penPath(touches, PAD_HEIGHT * scale), { flipY: false, optimize: false });
+    assert.deepEqual([path.commands.at(-1).x, path.commands.at(-1).y], touches.at(-1));
+    for (const c of path.commands) {
+      const coordinates = c.type === 'C' ? [[c.x1, c.y1], [c.x2, c.y2], [c.x, c.y]] : [[c.x, c.y]];
+      // Если и обе ручки Безье в этом коридоре, в нём лежит вся дуга.
+      for (const [x, y] of coordinates) assert.ok(Math.abs(y - x * 0.15) < 0.25 * scale);
+    }
+  }
+});
+
+test('сглаживание сохраняет маленькую замкнутую петлю, острый разворот и точку без движения', () => {
+  const loop = Array.from({ length: 81 }, (_, i) => {
+    const t = i * 2 * Math.PI / 80;
+    return [20 + Math.round(4 * Math.cos(t)), 30 + Math.round(7 * Math.sin(t))];
+  });
+  const path = Path.fromSVG(penPath(loop), { flipY: false, optimize: false });
+  assert.deepEqual([path.commands.at(-1).x, path.commands.at(-1).y], loop[0]);
+  const box = path.getBoundingBox();
+  for (const [actual, expected] of [[box.x1, 16], [box.x2, 24], [box.y1, 23], [box.y2, 37]]) {
+    assert.ok(Math.abs(actual - expected) < 0.75);
+  }
+  const up = Array.from({ length: 30 }, (_, i) => [i, 30 - i]);
+  const down = Array.from({ length: 30 }, (_, i) => [30 + i, i]);
+  const turn = Path.fromSVG(penPath([...up, ...down]), { flipY: false, optimize: false });
+  assert.ok(turn.commands.some(c => c.x === 30 && c.y === 0));
+  assert.equal(penPath([[4, 7], [4, 7]]), penPath([[4, 7]]));
 });
 
 test('масштаб и положение каждого образца не меняют размер и соединения буквы', () => {
