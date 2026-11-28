@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { watchPersonalFont } from './handwriting/store';
 import { collectUnusedImages } from './images';
 import {
   COVER_COLORS,
@@ -28,6 +29,7 @@ function shiftDay(iso: string, delta: number): string {
 // Главный экран: меню (блокноти и календарь) или открытая тетрадь — блокнот
 // или лист дня. Что было открыто, открывается и после перезапуска.
 export default function App() {
+  useEffect(watchPersonalFont, []);
   const [view, setViewState] = useState(loadView);
   const [notebooks, setNotebooksState] = useState(loadNotebooks);
 

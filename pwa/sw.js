@@ -89,7 +89,9 @@ self.addEventListener('fetch', event => {
     const opening = request.mode === 'navigate' && (!filename.includes('.') || filename.endsWith('.html'));
     const choice = await select(opening ? 'entry' : 'status');
     const key = opening ? index : request;
-    const lookup = built => caches.match(key, { cacheName: shell(built), ignoreSearch: true });
+    // В оболочке только статические файлы одного выпуска. При офлайн-входе
+    // Origin у запроса модуля может отличаться от запроса его предзагрузки.
+    const lookup = built => caches.match(key, { cacheName: shell(built), ignoreSearch: true, ignoreVary: true });
     const cached = await lookup(choice.current.built);
     if (cached) return cached;
     // Уже открытая вкладка может ещё использовать файлы предыдущей версии.

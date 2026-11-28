@@ -3,6 +3,7 @@
 // элементов управления — Notebook отдаёт сюда отдельную копию страницы.
 
 import { toSvg } from 'html-to-image';
+import { personalFontCSS } from './handwriting/store';
 
 // Больше пикселей холст в iOS Safari не выдержит (~16.7 млн)
 const MAX_PIXELS = 16_000_000;
@@ -95,10 +96,12 @@ export async function pageImage(node: HTMLElement, width: number, height: number
   const ratio = Math.min(PIXEL_RATIO, Math.sqrt(MAX_PIXELS / (width * height)));
   const w = Math.round(width * ratio);
   const h = Math.round(height * ratio);
+  const custom = node.matches('.font-personal') || node.querySelector('.font-personal');
+  const [bundled, personal] = await Promise.all([fontCSS(), custom ? personalFontCSS() : '']);
   const svg = await toSvg(node, {
     width: w,
     height: h,
-    fontEmbedCSS: await fontCSS(),
+    fontEmbedCSS: bundled + personal,
     // Сама копия страницы спрятана за экраном — на картинке она на месте и
     // увеличена до итогового размера
     style: { position: 'relative', transform: `scale(${ratio})`, transformOrigin: '0 0', width: `${width}px`, height: `${height}px` }

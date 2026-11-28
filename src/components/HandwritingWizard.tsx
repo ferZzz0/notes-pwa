@@ -1,0 +1,181 @@
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { PROMPTS, analyze, lettersOf, type Sample } from '../handwriting/practice';
+import { PracticeSession, hasPersonalFont, loadPersonalFont } from '../handwriting/store';
+import { HandwritingPad, type PadHandle } from './HandwritingPad';
+import './HandwritingWizard.css';
+
+const blank: Sample = { strokes: [] };
+
+export function HandwritingMenuButton() {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="round-button handwriting-button" title="Мой почерк" aria-label="Мой почерк"
+      aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m9 15 1.2-4.2L17.7 3.3a1.6 1.6 0 0 1 2.3 2.3l-7.5 7.5L9 15ZM15.7 5.3l2.1 2.1M3 20c2.5-1.8 5.4-4 6.7-3.5 1.1.4-1.6 3.5-.5 3.5 1.5 0 3.9-2.3 5.3-2.3 1.1 0 .1 1.6 1.7 1.6H21" />
+      </svg>
+    </button>
+    {open && createPortal(<HandwritingWizard onClose={() => setOpen(false)} />, document.querySelector('.app-root')!)}
+  </>;
+}
+
+function HandwritingWizard({ onClose }: { onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null), pad = useRef<PadHandle>(null);
+  const pending = useRef(false);
+  const failedAction = useRef<(() => Promise<void>) | null>(null);
+  const [busy, setBusy] = useState(false), [adjusting, setAdjusting] = useState(false);
+  const [session, setSession] = useState<PracticeSession | null>(null);
+  const [reload, setReload] = useState(0), [error, setError] = useState('');
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const opened = await PracticeSession.open();
+      if (opened.finished && !hasPersonalFont()) await loadPersonalFont(true);
+      if (active) setSession(opened);
+    })().catch(() => { if (active) setError('Не удалось открыть сохранённый почерк.'); });
+    return () => { active = false; };
+  }, [reload]);
+  useEffect(() => {
+    if (!session) return;
+    session.onChange = redraw;
+    return () => { session.onChange = undefined; };
+  }, [session]);
+
+  const index = session?.cursor ?? 0, prompt = PROMPTS[index];
+  const sample = session?.samples[prompt.text] ?? blank;
+  const analysis = useMemo(() => analyze(prompt, sample), [prompt, sample]);
+  const single = lettersOf(prompt).length === 1;
+  const total = PROMPTS.length, count = session?.count ?? 0;
+  const problem = session?.problem || error;
+  function write(next: Sample, redrawPad: boolean) {
+    if (!session) return;
+    session.record(index, next);
+    if (redrawPad) redraw();
+  }
+  async function act(action: () => Promise<void>) {
+    if (pending.current) return;
+    pending.current = true;
+    failedAction.current = null;
+    setBusy(true);
+    setError('');
+    try {
+      pad.current?.finish();
+      await action();
+    } catch (e) {
+      failedAction.current = action;
+      setError(session?.problem || (e instanceof Error && /[а-яё]/i.test(e.message) ? e.message : 'Не удалось сохранить почерк. Попробуйте ещё раз.'));
+    } finally { pending.current = false; setBusy(false); }
+  }
+  function pause() {
+    void act(async () => { await session?.flush(); onClose(); });
+  }
+  function advance() {
+    if (!session) return;
+    void act(async () => {
+      await session.confirm();
+      setAdjusting(false);
+    });
+  }
+  function erase() {
+    if (!session) return;
+    void act(async () => {
+      session.record(index, { strokes: [] });
+      setAdjusting(false);
+      redraw();
+      await session.flush();
+    });
+  }
+  function move(to: number) {
+    if (!session) return;
+    void act(async () => { await session.move(to); setAdjusting(false); });
+  }
+  function retry() {
+    if (session?.conflict || !session) {
+      session?.discardLocal();
+      setSession(null);
+      setError('');
+      setReload(n => n + 1);
+    } else void act(failedAction.current ?? (() => session.flush()));
+  }
+  return (
+    <dialog ref={dialog} className="handwriting-dialog" aria-labelledby="handwriting-title"
+      onCancel={e => { e.preventDefault(); pause(); }}>
+      <div className="handwriting-sheet">
+        <div className="handwriting-overview">
+          <header className="handwriting-header">
+            <h1 id="handwriting-title">Мой почерк</h1>
+            <button className="handwriting-close" type="button" onClick={pause} disabled={busy} aria-label="В меню" title="В меню">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" /></svg>
+            </button>
+          </header>
+          {session && <div className="handwriting-progress">
+            <span role="status">Готово <strong>{count}</strong> из {total}</span>
+            <progress max={total} value={count} aria-label="Выполнено шагов" />
+          </div>}
+        </div>
+        {problem && <div className="handwriting-error" role="alert">
+          {problem} <button disabled={busy} onClick={retry}>{session?.conflict ? 'Открыть сохранённую версию' : 'Повторить'}</button>
+        </div>}
+        {!session ? !problem && <p role="status">Открываю образцы…</p> : session.finished ? (
+          <section className="handwriting-done">
+            <h2>Ваш почерк готов!</h2>
+            <p className="handwriting-specimen font-personal">Моя кошка спит</p>
+            <p>Теперь в настройках шрифта любой надписи можно выбрать «Мой почерк».</p>
+            <button type="button" className="handwriting-primary" onClick={pause}>Готово</button>
+          </section>
+        ) : <>
+          <section className="handwriting-exercise" aria-labelledby="handwriting-word">
+            <p className="handwriting-prompt">{prompt.separate ? 'Напишите буквы по отдельности' : single ? 'Напишите букву' : 'Напишите слово слитно'}</p>
+            <div className="handwriting-step">
+              <h2 id="handwriting-word">{prompt.text}</h2>
+              <nav aria-label="Открытые шаги">
+                <button type="button" disabled={busy || session.conflict || index === 0} aria-label="Предыдущий шаг" onClick={() => move(index - 1)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+                </button>
+                <label className="handwriting-jump" title="Выбрать открытый шаг">
+                  <span aria-hidden="true">Шаг {index + 1}{session.furthest > 0 && <svg viewBox="0 0 12 12"><path d="m2 4 4 4 4-4" /></svg>}</span>
+                  <select value={index} aria-label="Перейти к шагу" disabled={busy || session.conflict || !session.furthest}
+                    onChange={e => move(Number(e.target.value))}>
+                    {PROMPTS.slice(0, session.furthest + 1).map((p, i) =>
+                      <option value={i} key={p.text}>{i + 1}. {p.text}{session.samples[p.text]?.accepted ? ' ✓' : ''}</option>)}
+                  </select>
+                </label>
+                <button type="button" disabled={busy || session.conflict || index === session.furthest} aria-label="Следующий открытый шаг" onClick={() => move(index + 1)}>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6" /></svg>
+                </button>
+              </nav>
+            </div>
+            <HandwritingPad key={index} ref={pad} prompt={prompt} sample={sample} cuts={analysis.cuts}
+              adjusting={adjusting} disabled={busy || session.conflict} onWrite={write} />
+            <div className="handwriting-actions">
+              <button type="button" disabled={busy || session.conflict || !sample.strokes.length} onClick={erase}>Стереть</button>
+              <button type="button" className="handwriting-primary" onClick={advance} disabled={busy || session.conflict || !analysis.complete}>
+                {busy && index === total - 1 ? 'Сохраняю…' : 'Подтвердить'}
+              </button>
+            </div>
+            <p className="handwriting-tip">{adjusting ? 'Передвиньте разделители туда, где соединяются буквы.' :
+              'Пишите между линиями. Петля «в» выходит вверх, хвост «у» — вниз.'}</p>
+            <div className="handwriting-tools">
+              <button type="button" disabled={busy || session.conflict || !sample.strokes.length || adjusting}
+                onClick={() => write({ paperHeight: sample.paperHeight, strokes: sample.strokes.slice(0, -1) }, true)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-5 5 5 5M4 11h11a5 5 0 0 1 0 10" /></svg>Отменить штрих
+              </button>
+              {!single && <button type="button" disabled={busy || session.conflict || !sample.strokes.length}
+                aria-pressed={adjusting} onClick={() => setAdjusting(a => !a)}>Границы букв</button>}
+            </div>
+          </section>
+          <footer className="handwriting-footer">
+            <p>Можно прерваться в любой момент. Написанное сохраняется на этом устройстве.</p>
+          </footer>
+        </>}
+      </div>
+    </dialog>
+  );
+}

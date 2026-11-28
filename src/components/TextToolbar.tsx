@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { hasPersonalFont, subscribeHandwriting } from '../handwriting/store';
 import type { Block } from '../notes';
 import type { RunStyle } from '../richText';
 import {
@@ -326,6 +327,8 @@ export function LayerButtons({ onLayer }: { onLayer: (dir: 'up' | 'down') => voi
 // стикера — его форма, цвет и слой, у надписи — слой, ширина строк (ручка
 // на рамке), удалить (с подтверждением), готово. Списки открываются над панелью, по одному.
 export function TextToolbar(props: Props) {
+  const personal = useSyncExternalStore(subscribeHandwriting, hasPersonalFont);
+  const fonts = personal ? FONTS : FONTS.filter(f => f.id !== 'personal');
   const { block, keyboard, onColor, onFont, onEffect, onMarker, onMarkerColor, onCapture, rangeStyle, history, onMenu, onSticker, onOpacity, onLayer, grip, onDelete, onDone, onHeight } = props;
   const ref = useToolbarHeight(onHeight);
   const [menu, setMenu] = useState<Menu>(null);
@@ -392,10 +395,10 @@ export function TextToolbar(props: Props) {
             {
               id: 'font',
               label: 'Шрифт',
-              value: FONTS.find(f => f.id === font)?.label,
+              value: fonts.find(f => f.id === font)?.label,
               content: (
                 <div className="toolbar-options" role="radiogroup" aria-label="Шрифт">
-                  {FONTS.map(f => (
+                  {fonts.map(f => (
                     <button key={f.id} type="button" role="radio" aria-checked={f.id === font} className={f.id === font ? 'is-active' : undefined} onClick={() => onFont(f.id)}>
                       <span className={`toolbar-font-sample font-${f.id}`}>{f.label}</span>
                     </button>

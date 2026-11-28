@@ -44,7 +44,8 @@
 
 /* Свой шрифт у куска текста — со своим размером (как у надписи этим шрифтом).
    --size — размер шрифта надписи (Block.textSize: новая надпись по зуму листа) */
-.run.font-hand {
+.run.font-hand,
+.run.font-personal {
   font-size: calc(40px * var(--size, 1));
 }
 
@@ -141,6 +142,11 @@
   font-family: 'Caveat Variable', cursive;
 }
 
+.font-personal {
+  font-family: 'Notes Personal', 'Caveat Variable', cursive;
+  font-variant-ligatures: common-ligatures;
+}
+
 .font-script {
   font-family: 'Marck Script', cursive;
 }
@@ -161,7 +167,8 @@
   font-family: 'Courier New', ui-monospace, monospace;
 }
 
-.text-block.font-hand {
+.text-block.font-hand,
+.text-block.font-personal {
   font-size: calc(40px * var(--size, 1));
   line-height: calc(52px * var(--size, 1));
   min-height: calc(64px * var(--size, 1));

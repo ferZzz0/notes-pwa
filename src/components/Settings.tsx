@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { clearImages } from '../images';
+import { clearHandwriting } from '../handwriting/store';
 import { clearAll } from '../notes';
 import { hasDownloadedVersion, serverBuildTime, updateNow } from '../update';
 import './Settings.css';
@@ -54,7 +55,7 @@ export function DebugSection() {
       </button>
       {confirming ? (
         <div className="debug-confirm">
-          <p className="debug-note">Все записи на этом устройстве удалятся навсегда, вернуть их будет нельзя.</p>
+          <p className="debug-note">Все записи, образцы почерка и свой шрифт на этом устройстве удалятся навсегда.</p>
           <div className="debug-actions">
             <button type="button" className="debug-danger" onClick={() => void wipe()}>
               Стереть
@@ -76,7 +77,7 @@ export function DebugSection() {
 // Стираем память (и фото) и начинаем с чистого листа — перезапуском, чтобы
 // ничего из уже открытой тетради не сохранилось заново
 async function wipe() {
-  await clearImages();
+  await Promise.all([clearImages(), clearHandwriting()]);
   clearAll();
   location.reload();
 }

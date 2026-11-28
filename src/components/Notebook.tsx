@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { CharmTextures } from '../charmTextures';
+import { loadPersonalFont, subscribeHandwriting } from '../handwriting/store';
 import { isInk, type DrawingOptions } from '../drawing';
 import { pageImage } from '../exportPage';
 import { attachPhoto, collectUnusedImages, copyImage, imagePng, importImage, pixelSize } from '../images';
@@ -1293,7 +1294,8 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     const onLoad = () => setFontsLoaded(n => n + 1);
     document.fonts.addEventListener('loadingdone', onLoad);
     void document.fonts.ready.then(onLoad);
-    return () => document.fonts.removeEventListener('loadingdone', onLoad);
+    const unsubscribe = subscribeHandwriting(onLoad);
+    return () => { document.fonts.removeEventListener('loadingdone', onLoad); unsubscribe(); };
   }, []);
 
   // Меряем написанное на видимых страницах после каждой перерисовки (правка,
@@ -1458,6 +1460,7 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     flushSync(() => setExporting(n));
     try {
       const node = exportNode.current!;
+      if (node.querySelector('.font-personal')) await loadPersonalFont();
       await document.fonts.ready;
       await imagesLoaded(node);
       const sd = sideOf(n);

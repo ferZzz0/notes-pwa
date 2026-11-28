@@ -20,6 +20,7 @@ export const DEFAULT_INK = OLD_INKS.blue;
 
 export const FONTS = [
   { id: 'hand', label: 'Рукописный' },
+  { id: 'personal', label: 'Мой почерк' },
   { id: 'script', label: 'Каллиграфия' },
   { id: 'marker', label: 'Фломастер' },
   { id: 'print', label: 'Печатный' },

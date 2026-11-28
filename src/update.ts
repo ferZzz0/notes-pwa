@@ -1,4 +1,5 @@
 import { getSaveProblem, subscribeToSaveStatus } from './noteStorage';
+import { hasUnsavedHandwriting, subscribeHandwriting } from './handwriting/store';
 
 type Mode = 'entry' | 'manual' | 'status';
 type Versions = { selected: string; downloaded: string };
@@ -8,7 +9,7 @@ const pointers = new Set<number>();
 let pendingReload = false, reloading = false;
 
 function reloadAfterSaving() {
-  if (!pendingReload || reloading || document.hidden || pointers.size || getSaveProblem()) return;
+  if (!pendingReload || reloading || document.hidden || pointers.size || getSaveProblem() || hasUnsavedHandwriting()) return;
   if (document.activeElement?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
   reloading = true;
   location.reload();
@@ -71,7 +72,7 @@ function activated(worker: ServiceWorker): Promise<boolean> {
 }
 
 async function useDownloaded(reg: ServiceWorkerRegistration, mode: 'entry' | 'manual', status?: Status) {
-  if (mode === 'manual' && getSaveProblem()) {
+  if (mode === 'manual' && (getSaveProblem() || hasUnsavedHandwriting())) {
     status?.('Сначала сохрани изменения. Затем можно обновить приложение.');
     return true;
   }
@@ -88,7 +89,7 @@ async function useDownloaded(reg: ServiceWorkerRegistration, mode: 'entry' | 'ma
 async function checkRelease(reg: ServiceWorkerRegistration, mode: 'entry' | 'manual', status?: Status) {
   // При входе готовый обязательный выпуск включаем сразу. По кнопке сначала
   // ищем самый свежий выпуск, а без сети используем уже скачанный.
-  if ((mode === 'entry' || !navigator.onLine || getSaveProblem()) && await useDownloaded(reg, mode, status)) return true;
+  if ((mode === 'entry' || !navigator.onLine || getSaveProblem() || hasUnsavedHandwriting()) && await useDownloaded(reg, mode, status)) return true;
   status?.('Проверяю, есть ли новая версия…');
   let timer = 0;
   try {
@@ -156,6 +157,7 @@ export function watchUpdates(onOfflineReady: () => void) {
   // Дать обработчикам ввода и жеста закончить сохранение в том же событии.
   const afterInput = () => { if (pendingReload) window.setTimeout(reloadAfterSaving, 0); };
   const unsubscribe = subscribeToSaveStatus(afterInput);
+  const unsubscribeHandwriting = subscribeHandwriting(afterInput);
   const down = (e: PointerEvent) => pointers.add(e.pointerId);
   const up = (e: PointerEvent) => { pointers.delete(e.pointerId); afterInput(); };
   const visibility = () => {
@@ -175,6 +177,7 @@ export function watchUpdates(onOfflineReady: () => void) {
   return () => {
     stopped = true;
     unsubscribe();
+    unsubscribeHandwriting();
     document.removeEventListener('visibilitychange', visibility);
     document.removeEventListener('focusout', afterInput);
     window.removeEventListener('pageshow', shown);

@@ -6,6 +6,7 @@ import { CoverDecals, CoverGlitter, coverDesignOf, designClass } from './CoverAr
 import { Calendar } from './Calendar';
 import { ConfirmDialog } from './ConfirmDialog';
 import { AppSettings } from './AppSettings';
+import { HandwritingMenuButton } from './HandwritingWizard';
 import { ColorWheel, GlitterSlider } from './TextToolbar';
 import './MainMenu.css';
 
@@ -120,6 +121,7 @@ export function MainMenu({ notebooks, onOpen, onDay, onCreate, onRename, onChang
       </div>
 
       {/* Настройки приложения — справа вверху */}
+      <HandwritingMenuButton />
       <AppSettings />
 
       {edited && (

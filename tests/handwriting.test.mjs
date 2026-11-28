@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parse } from 'opentype.js/dist/opentype.mjs';
+import { ALPHABET, PAD_HEIGHT, PROMPTS, analyze, bounds, guideEdges, lettersOf, writingLines } from '../src/handwriting/practice.ts';
+import { BODY_HEIGHT, CAPITAL_HEIGHT, normalizePiece } from '../src/handwriting/geometry.ts';
+import { buildPersonalFont } from '../src/handwriting/buildFont.ts';
+
+function specimen(prompt) {
+  const edges = guideEdges(prompt);
+  const strokes = [], word = [];
+  for (const [i, char] of lettersOf(prompt).entries()) {
+    const left = edges[i], width = edges[i + 1] - left;
+    const height = i % 2 ? 16 : 62;
+    const points = [[0.07, 0.1], [0.31, 0.9], [0.51, 1], [0.36, 0.2], [0.59, 0], [0.77, 0.37], [0.93, 0.1]]
+      .map(([x, y]) => [left + x * width, 116 - y * height]);
+    if (prompt.separate) strokes.push(points);
+    else word.push(...points);
+    if (/[ёЁйЙ]/.test(char)) {
+      strokes.push([[left + width * 0.39, 106 - height]], [[left + width * 0.55, 106 - height]]);
+    }
+  }
+  if (word.length) strokes.unshift(word);
+  return { strokes, accepted: true };
+}
+
+test('каждая русская буква встречается хотя бы дважды в каждом регистре, у упражнений уникальные ключи', () => {
+  const written = PROMPTS.flatMap(lettersOf);
+  for (const char of ALPHABET + ALPHABET.toUpperCase()) assert.ok(written.filter(c => c === char).length >= 2, char);
+  assert.equal(new Set(PROMPTS.map(p => p.text)).size, PROMPTS.length);
+});
+
+test('пустой образец, точка, прямая линия и незаконченная строка отдельных букв не засчитываются', () => {
+  const word = PROMPTS[0];
+  for (const strokes of [[], [[[14, 8]]], [Array.from({ length: 50 }, (_, i) => [3 * i, 18 + i])]]) {
+    assert.equal(analyze(word, { strokes }).complete, false);
+  }
+  const separate = PROMPTS.find(p => p.separate);
+  const partial = specimen(separate);
+  partial.strokes.pop();
+  assert.equal(analyze(separate, partial).complete, false);
+});
+
+test('масштаб и положение каждого образца не меняют размер и соединения буквы', () => {
+  const shape = [[1, 10], [7, 2], [9, 0], [6, 8], [8, 10], [14, 7]];
+  const sample = (char, scale) => ({
+    char, strokes: [shape.map(([x, y]) => [27 + scale * x, 35 + scale * y])]
+  });
+  for (const char of ['а', 'м', 'О', 'Я', 'у', 'ф']) {
+    const large = normalizePiece(sample(char, 10)), small = normalizePiece(sample(char, 1));
+    assert.equal(large.width, small.width, char);
+    const coordinates = shape => [...shape.strokes.flat(2), ...shape.entry, ...shape.exit];
+    coordinates(large).forEach((value, i) => assert.ok(Math.abs(value - coordinates(small)[i]) < 1e-8, char));
+  }
+  assert.equal(bounds(normalizePiece(sample('а', 1)).strokes).y1, BODY_HEIGHT);
+  assert.equal(bounds(normalizePiece(sample('Я', 1)).strokes).y1, CAPITAL_HEIGHT);
+  const tail = bounds(normalizePiece(sample('у', 1)).strokes);
+  assert.equal(tail.y1, BODY_HEIGHT);
+  assert.ok(tail.y0 < 0);
+  const dotted = sample('ё', 1);
+  dotted.strokes.push([[32, 30]], [[36, 30]]);
+  const normalized = normalizePiece(dotted).strokes;
+  assert.equal(bounds(normalized.slice(0, 1)).y1, BODY_HEIGHT);
+  assert.ok(normalized[1][0][1] > BODY_HEIGHT && normalized[2][0][1] > BODY_HEIGHT);
+});
+
+test('в одном слитном слове крупная и мелкая строчные получают общую высоту', () => {
+  const prompt = PROMPTS[0], sample = specimen(prompt);
+  const { pieces, complete } = analyze(prompt, sample);
+  assert.ok(complete);
+  const raw = pieces.map(p => bounds(p.strokes).height);
+  assert.ok(Math.max(...raw) > Math.min(...raw) * 2);
+  for (const p of pieces) {
+    const b = bounds(normalizePiece(p).strokes);
+    assert.deepEqual([b.y0, b.y1], [0, BODY_HEIGHT]);
+  }
+});
+
+test('на телефонах разной высоты корпус «а», петля «в» и хвост «у» привязаны к двум линиям в третях поля', () => {
+  for (const height of [150, 240, 450]) {
+    const guides = writingLines(height);
+    assert.equal(guides.top * 3, height);
+    assert.equal(guides.baseline, 2 * guides.top);
+    const up = guides.top, base = guides.baseline;
+    for (const [char, points] of [
+      ['а', [[0, base], [12, up], [16, base], [22, up + 8]]],
+      ['в', [[0, base], [14, 0.08 * height], [10, up + 7], [15, up], [21, base]]],
+      ['у', [[0, up], [6, base], [15, up], [8, 0.91 * height], [25, base - 4]]]
+    ]) {
+      const normalized = normalizePiece({ char, strokes: [points], guides }).strokes[0];
+      for (const [i, [, y]] of points.entries()) {
+        if (y === up) assert.ok(Math.abs(normalized[i][1] - BODY_HEIGHT) < 1e-8, char);
+        if (y === base) assert.ok(Math.abs(normalized[i][1]) < 1e-8, char);
+        if (y < up) assert.ok(normalized[i][1] > BODY_HEIGHT, char);
+        if (y > base) assert.ok(normalized[i][1] < 0, char);
+      }
+    }
+  }
+});
+
+test('шрифт собирается только из полного курса, содержит кириллицу и связки, меняется при изменении почерка', () => {
+  const samples = Object.fromEntries(PROMPTS.map(p => [p.text, specimen(p)]));
+  for (const p of PROMPTS) assert.ok(analyze(p, samples[p.text]).complete, p.text);
+  const first = PROMPTS[0].text;
+  assert.throws(() => buildPersonalFont({ ...samples, [first]: { ...samples[first], accepted: false } }), /Не завершён/);
+  const font = parse(buildPersonalFont(samples));
+  for (const char of ALPHABET + ALPHABET.toUpperCase()) {
+    const glyph = font.charToGlyph(char);
+    assert.ok(glyph.index && glyph.path.commands.length > 10, char);
+  }
+  const ligatures = font.substitution.getLigatures('liga', 'cyrl');
+  const pair = [...first.slice(0, 2)].map(c => font.charToGlyphIndex(c));
+  const rule = ligatures.find(rule => String(rule.sub) === String(pair));
+  assert.ok(rule);
+  assert.equal(font.glyphs.get(rule.by).advanceWidth, pair.reduce((n, id) => n + font.glyphs.get(id).advanceWidth, 0));
+  const magnified = Object.fromEntries(Object.entries(samples).map(([key, sample]) => [key, {
+    ...sample, paperHeight: PAD_HEIGHT * 4, strokes: sample.strokes.map(line => line.map(([x, y]) => [x * 4, y * 4]))
+  }]));
+  const larger = parse(buildPersonalFont(magnified));
+  for (let i = 2; i < font.glyphs.length; i++) {
+    assert.deepEqual(larger.glyphs.get(i).getBoundingBox(), font.glyphs.get(i).getBoundingBox());
+  }
+  for (const sample of Object.values(samples)) {
+    sample.strokes = sample.strokes.map(line => line.map(([x, y]) => [x + (116 - y) * 0.15, y]));
+  }
+  const slanted = parse(buildPersonalFont(samples));
+  assert.notDeepEqual(font.charToGlyph('а').path.commands, slanted.charToGlyph('а').path.commands);
+});
