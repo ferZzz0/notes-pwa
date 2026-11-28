@@ -1,7 +1,7 @@
 export type Point = [number, number];
 export type Strokes = Point[][];
 export type Sample = { strokes: Strokes; paperHeight?: number; paperWidth?: number; cuts?: number[]; accepted?: boolean };
-export type Prompt = { text: string; separate: boolean };
+export type Prompt = { text: string; separate: boolean; combination?: boolean };
 export const ALPHABET = 'абвгдеёжзийклмнопрстуфхцчшщъыьэюя';
 export const PAD_WIDTH = 360, PAD_HEIGHT = 240;
 export const writingLines = (height: number) => ({ top: height / 3, baseline: 2 * height / 3 });
@@ -24,6 +24,14 @@ for (const [i, text] of words.entries()) {
     extraIndex += 4;
   }
 }
+// Первые 48 ключей уже есть на устройствах. Новые слова дают контекст
+// также буквам, которые раньше встречались только в отдельных образцах.
+export const CORE_STEPS = PROMPTS.length;
+const practiceWords = ('бусы белка рыба Борис Бант Вера Галя Ира Утро юбка Буква Вова Горы Ива Уля ' +
+  'Антон Даша Ева Ёжик Жанна Зоя Йога Кира Лена Мила Нина Оля Паша Рита Саша Тома ' +
+  'Федя Хлеб Цапля Чай Шура Щука Эмма Юра Яна объём въезд вьюга мыши лейка рощица лыжи сырок мячик').split(' ');
+for (const text of practiceWords) PROMPTS.push({ text, separate: false });
+for (const text of ['Ъе', 'Ыа', 'Ья']) PROMPTS.push({ text, separate: false, combination: true });
 export const lettersOf = (prompt: Prompt) => [...prompt.text.replaceAll(' ', '')];
 const weight = (c: string) => /[жшщмыюф]/i.test(c) ? 1.25 : /[гсьз]/i.test(c) ? 0.8 : 1;
 

@@ -1,8 +1,10 @@
-import { PROMPTS, analyze, type Sample } from './practice';
+import { CORE_STEPS, PROMPTS, analyze, type Sample } from './practice';
 
 const TABLE = 'practice', META = 'course-1', FONT = 'font-1';
+const FONT_VERSION = 2;
 export const FAMILY = 'Notes Personal';
-type Progress = { revision: number; cursor: number; furthest: number; finished: boolean };
+type Progress = { revision: number; cursor: number; furthest: number; finished: boolean; fontVersion?: number };
+type SavedSample = Sample & { draft?: Sample };
 const initial = (): Progress => ({ revision: 0, cursor: 0, furthest: 0, finished: false });
 let connection: Promise<IDBDatabase> | undefined;
 
@@ -37,10 +39,11 @@ function setFace(next?: FontFace, buffer?: ArrayBuffer) {
 
 async function readFont() {
   const db = await database();
-  return new Promise<ArrayBuffer | undefined>((resolve, reject) => {
-    const r = db.transaction(TABLE).objectStore(TABLE).get(FONT);
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
+  return new Promise<{ buffer?: ArrayBuffer; progress?: Progress }>((resolve, reject) => {
+    const tx = db.transaction(TABLE), store = tx.objectStore(TABLE);
+    const font = store.get(FONT), meta = store.get(META);
+    tx.oncomplete = () => resolve({ buffer: font.result, progress: meta.result });
+    tx.onabort = () => reject(tx.error);
   });
 }
 let loading: Promise<void> | undefined;
@@ -48,11 +51,17 @@ export function loadPersonalFont(refresh = false) {
   if (refresh) { loadGeneration++; loading = undefined; }
   if (!loading) {
     const generation = loadGeneration;
-    loading = (async () => {
-      const buffer = await readFont();
+    const task = (async () => {
+      const { buffer, progress } = await readFont();
       const loaded = buffer ? await new FontFace(FAMILY, buffer).load() : undefined;
-      if (generation === loadGeneration) setFace(loaded, buffer);
-    })().catch(error => { loading = undefined; throw error; });
+      if (generation !== loadGeneration) return;
+      setFace(loaded, buffer);
+      if (progress?.finished && (progress.fontVersion ?? 1) < FONT_VERSION) {
+        void upgradeSavedFont().catch(() => {}); // Старая версия доступна и при нехватке места.
+      }
+    })();
+    loading = task;
+    void task.catch(() => { if (loading === task) loading = undefined; });
   }
   return loading;
 }
@@ -83,6 +92,7 @@ export async function personalFontCSS() {
 class ConcurrentPractice extends Error {}
 export class PracticeSession {
   samples: Record<string, Sample> = {};
+  private published: Record<string, Sample> = {};
   private pending = new Map<string, Sample>();
   private writing?: Promise<void>;
   problem = '';
@@ -92,7 +102,8 @@ export class PracticeSession {
   get cursor() { return this.progress.cursor; }
   get furthest() { return this.progress.furthest ?? this.cursor; }
   get finished() { return this.progress.finished; }
-  get count() { return PROMPTS.filter(p => this.samples[p.text]?.accepted).length; }
+  get needsUpgrade() { return this.finished && (this.progress.fontVersion ?? 1) < FONT_VERSION; }
+  get count() { return this.finished ? Object.keys(this.published).length : PROMPTS.filter(p => this.samples[p.text]?.accepted).length; }
 
   static async open() {
     const db = await database();
@@ -102,7 +113,12 @@ export class PracticeSession {
       const samples = PROMPTS.map(p => store.get('word:' + p.text));
       tx.oncomplete = () => {
         const session = new PracticeSession(meta.result ?? initial());
-        samples.forEach((r, i) => { if (r.result) session.samples[PROMPTS[i].text] = r.result; });
+        samples.forEach((r, i) => {
+          if (!r.result) return;
+          const key = PROMPTS[i].text, { draft, ...sample } = r.result as SavedSample;
+          session.samples[key] = draft ?? sample;
+          if (session.finished && sample.accepted) session.published[key] = sample;
+        });
         resolve(session);
       };
       tx.onabort = () => reject(tx.error);
@@ -122,6 +138,10 @@ export class PracticeSession {
     await this.write(index, new Map());
   }
 
+  async beginRefinement() {
+    if (this.finished && this.furthest < CORE_STEPS) await this.write(CORE_STEPS, new Map());
+  }
+
   async confirm() {
     await this.flush();
     const index = this.cursor, prompt = PROMPTS[index], sample = this.samples[prompt.text];
@@ -131,10 +151,10 @@ export class PracticeSession {
     const next = missing < 0 ? index : index + 1 < PROMPTS.length ? index + 1 : missing;
     unsaved.add(this);
     try {
-      // Движение по курсу и подтверждение образца — одна запись.
-      await this.write(next, new Map([[prompt.text, accepted]]));
+      const words = new Map([[prompt.text, accepted]]);
+      if (missing < 0 || this.finished) await this.publish(next, words);
+      else await this.write(next, words);
       this.samples[prompt.text] = accepted;
-      if (missing < 0) await this.finish();
     } finally {
       unsaved.delete(this);
       notify();
@@ -144,15 +164,24 @@ export class PracticeSession {
   private async write(cursor: number, words: Map<string, Sample>, font?: ArrayBuffer) {
     const db = await database();
     const revision = this.progress.revision;
+    const next: Progress = { ...this.progress, revision: revision + 1, cursor, furthest: Math.max(cursor, this.furthest) };
+    if (font) { next.finished = true; next.fontVersion = FONT_VERSION; }
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(TABLE, 'readwrite'), store = tx.objectStore(TABLE), check = store.get(META);
       let conflict = false;
+      let failure: unknown;
       check.onsuccess = () => {
         const old: Progress = check.result ?? initial();
-        if (old.revision !== revision || old.finished) { conflict = true; tx.abort(); return; }
-        for (const [key, sample] of words) store.put(sample, 'word:' + key);
-        if (font) store.put(font, FONT);
-        store.put({ cursor, furthest: Math.max(cursor, this.furthest), revision: revision + 1, finished: !!font }, META);
+        if (old.revision !== revision || old.finished !== this.finished) { conflict = true; tx.abort(); return; }
+        try {
+          for (const [key, sample] of words) {
+            // Пока исправление не подтверждено, в шрифте остаётся опубликованный образец.
+            const saved = this.published[key];
+            store.put(saved && !sample.accepted ? { ...saved, draft: sample } : sample, 'word:' + key);
+          }
+          if (font) store.put(font, FONT);
+          store.put(next, META);
+        } catch (error) { failure = error; tx.abort(); }
       };
       tx.onabort = () => {
         if (conflict) {
@@ -160,14 +189,11 @@ export class PracticeSession {
           this.problem = 'Прогресс изменился в другой вкладке.';
           this.onChange?.();
         }
-        reject(conflict ? new ConcurrentPractice() : tx.error);
+        reject(conflict ? new ConcurrentPractice() : failure ?? tx.error);
       };
       tx.oncomplete = () => resolve();
     });
-    this.progress.furthest = Math.max(this.furthest, cursor);
-    this.progress.cursor = cursor;
-    this.progress.revision++;
-    if (font) this.progress.finished = true;
+    this.progress = next;
   }
 
   flush(): Promise<void> {
@@ -191,21 +217,40 @@ export class PracticeSession {
     return this.writing;
   }
 
-  private async finish() {
-    if (this.count !== PROMPTS.length) throw new Error('Сначала завершите все шаги.');
+  async upgrade() {
+    if (this.needsUpgrade) await this.publish(this.cursor, new Map());
+  }
+
+  private async publish(cursor: number, words: Map<string, Sample>) {
+    const samples = { ...(this.finished ? this.published : this.samples), ...Object.fromEntries(words) };
     const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
       const worker = new Worker(new URL('./fontWorker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => { worker.terminate(); if (typeof data === 'string') reject(new Error(data)); else resolve(data); };
       worker.onerror = () => { worker.terminate(); reject(new Error('Не получилось собрать шрифт. Попробуйте ещё раз.')); };
-      worker.postMessage(this.samples);
+      worker.postMessage({ samples, existing: this.finished });
     });
     const loaded = await new FontFace(FAMILY, buffer).load();
-    await this.write(this.cursor, new Map(), buffer);
+    // Новый шрифт, подтверждённое слово и шаг меняются одной транзакцией.
+    await this.write(cursor, words, buffer);
+    this.published = samples;
     setFace(loaded, buffer);
     channel?.postMessage('ready');
   }
 
   discardLocal() { unsaved.delete(this); notify(); }
+}
+
+let upgrading: Promise<void> | undefined;
+export function upgradeSavedFont() {
+  upgrading ??= (async () => {
+    const session = await PracticeSession.open();
+    try { await session.upgrade(); }
+    catch (error) {
+      if (!(error instanceof ConcurrentPractice) || (await PracticeSession.open()).needsUpgrade) throw error;
+      await loadPersonalFont(true);
+    }
+  })().finally(() => { upgrading = undefined; });
+  return upgrading;
 }
 
 // Вызывается из подтверждённого сброса всех данных приложения.

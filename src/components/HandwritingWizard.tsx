@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { PROMPTS, analyze, lettersOf, type Sample } from '../handwriting/practice';
-import { PracticeSession, hasPersonalFont, loadPersonalFont } from '../handwriting/store';
+import { PracticeSession, loadPersonalFont, upgradeSavedFont } from '../handwriting/store';
 import { usePortrait } from '../orientation';
 import { HandwritingPad, type PadHandle } from './HandwritingPad';
 import './HandwritingWizard.css';
@@ -29,6 +29,7 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
   const portrait = usePortrait();
   const [turned, setTurned] = useState(false);
   const [session, setSession] = useState<PracticeSession | null>(null);
+  const [refining, setRefining] = useState(false);
   const [reload, setReload] = useState(0), [error, setError] = useState('');
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useLayoutEffect(() => {
@@ -43,8 +44,14 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     let active = true;
     void (async () => {
-      const opened = await PracticeSession.open();
-      if (opened.finished && !hasPersonalFont()) await loadPersonalFont(true);
+      let opened = await PracticeSession.open();
+      if (opened.finished) {
+        await loadPersonalFont();
+        if (opened.needsUpgrade) {
+          try { await upgradeSavedFont(); opened = await PracticeSession.open(); }
+          catch { if (active) setError('Не удалось обновить соединения. Сохранённый шрифт по-прежнему доступен.'); }
+        }
+      }
       if (active) setSession(opened);
     })().catch(() => { if (active) setError('Не удалось открыть сохранённый почерк.'); });
     return () => { active = false; };
@@ -61,7 +68,7 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
   const single = lettersOf(prompt).length === 1;
   const total = PROMPTS.length, count = session?.count ?? 0;
   const problem = session?.problem || error;
-  const writing = !!session && !session.finished;
+  const writing = !!session && (!session.finished || refining);
   const wide = writing && (!portrait || turned);
   function write(next: Sample, redrawPad: boolean) {
     if (!session) return;
@@ -90,7 +97,11 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
     void act(async () => {
       await session.confirm();
       setAdjusting(false);
+      if (session.count === total) setRefining(false);
     });
+  }
+  function refine() {
+    if (session) void act(async () => { await session.beginRefinement(); setRefining(true); });
   }
   function erase() {
     if (pending.current || session?.conflict) return;
@@ -105,9 +116,10 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
     void act(async () => { await session.move(to); setAdjusting(false); });
   }
   function retry() {
-    if (session?.conflict || !session) {
+    if (session?.conflict || session?.needsUpgrade || !session) {
       session?.discardLocal();
       setSession(null);
+      setRefining(false);
       setError('');
       setReload(n => n + 1);
     } else void act(failedAction.current ?? (() => session.flush()));
@@ -136,18 +148,20 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
         {problem && <div className="handwriting-error" role="alert">
           {problem} <button disabled={busy} onClick={retry}>{session?.conflict ? 'Открыть сохранённую версию' : 'Повторить'}</button>
         </div>}
-        {!session ? !problem && <p role="status">Открываю образцы…</p> : session.finished ? (
+        {!session ? !problem && <p role="status">Открываю образцы…</p> : !writing ? (
           <section className="handwriting-done">
             <h2>Ваш почерк готов!</h2>
-            <p className="handwriting-specimen font-personal">Моя кошка спит</p>
+            <p className="handwriting-specimen font-personal">Белка нашла бусы</p>
             <p>Теперь в настройках шрифта любой надписи можно выбрать «Мой почерк».</p>
+            {count < total && <p>Дополнительные слова уточняют соединения букв. Шрифт обновляется после каждого подтверждения.</p>}
+            <button type="button" onClick={refine} disabled={busy || session.needsUpgrade || session.conflict}>Уточнить почерк</button>
             <button type="button" className="handwriting-primary" onClick={pause}>Готово</button>
           </section>
         ) : <>
           <section className="handwriting-exercise" aria-labelledby="handwriting-word">
             <div className="handwriting-step">
               <div className="handwriting-example">
-                <p className="handwriting-prompt">{prompt.separate ? 'Напишите буквы по отдельности' : single ? 'Напишите букву' : 'Напишите слово слитно'}</p>
+                <p className="handwriting-prompt">{prompt.separate ? 'Напишите буквы по отдельности' : single ? 'Напишите букву' : prompt.combination ? 'Напишите сочетание букв как обычно' : 'Напишите слово как обычно'}</p>
                 <h2 id="handwriting-word">{prompt.text}</h2>
               </div>
               <nav aria-label="Открытые шаги">
@@ -156,7 +170,7 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
                 </button>
                 <label className="handwriting-jump" title="Выбрать открытый шаг">
                   <span aria-hidden="true">Шаг {index + 1}{session.furthest > 0 && <svg viewBox="0 0 12 12"><path d="m2 4 4 4 4-4" /></svg>}</span>
-                  <select value={index} aria-label="Перейти к шагу" disabled={busy || session.conflict || !session.furthest}
+                  <select value={index} aria-label="Перейти к шагу" disabled={busy || session.conflict || session.furthest === 0}
                     onChange={e => move(Number(e.target.value))}>
                     {PROMPTS.slice(0, session.furthest + 1).map((p, i) =>
                       <option value={i} key={p.text}>{i + 1}. {p.text}{session.samples[p.text]?.accepted ? ' ✓' : ''}</option>)}
@@ -173,7 +187,7 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
               <div className="handwriting-actions">
                 <button type="button" disabled={busy || session.conflict || !sample.strokes.length} onClick={erase}>Стереть</button>
                 <button type="button" className="handwriting-primary" onClick={advance} disabled={busy || session.conflict || !analysis.complete}>
-                  {busy && index === total - 1 ? 'Сохраняю…' : 'Подтвердить'}
+                  {busy && (refining || count >= total - 1) ? 'Сохраняю…' : 'Подтвердить'}
                 </button>
               </div>
               <div className="handwriting-tools">
@@ -185,8 +199,9 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
                   aria-pressed={adjusting} onClick={() => setAdjusting(a => !a)}>Границы букв</button>}
               </div>
             </div>
-            <p className="handwriting-tip">{adjusting ? 'Передвиньте разделители туда, где соединяются буквы.' :
-              'Пишите между линиями. Петля «в» выходит вверх, хвост «у» — вниз.'}</p>
+            <p className="handwriting-tip">{adjusting ? 'Передвиньте разделители на границы соседних букв.' :
+              prompt.separate || single ? 'Пишите между линиями. Петля «в» выходит вверх, хвост «у» — вниз.' :
+              'Пишите между линиями и отрывайте палец там, где обычно отрываете ручку.'}</p>
           </section>
           <footer className="handwriting-footer">
             <p>Можно прерваться в любой момент. Написанное сохраняется на этом устройстве.</p>

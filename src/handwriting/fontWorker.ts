@@ -1,9 +1,9 @@
 import { buildPersonalFont } from './buildFont';
-import type { Sample } from './practice';
+import { CORE_STEPS, PROMPTS, type Sample } from './practice';
 
-self.onmessage = (event: MessageEvent<Record<string, Sample>>) => {
+self.onmessage = ({ data }: MessageEvent<{ samples: Record<string, Sample>; existing: boolean }>) => {
   try {
-    const buffer = buildPersonalFont(event.data);
+    const buffer = buildPersonalFont(data.samples, data.existing ? CORE_STEPS : PROMPTS.length);
     self.postMessage(buffer, { transfer: [buffer] });
   } catch (error) {
     self.postMessage(error instanceof Error ? error.message : 'Не получилось собрать шрифт.');

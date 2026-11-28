@@ -1,22 +1,27 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parse, Path } from 'opentype.js/dist/opentype.mjs';
-import { ALPHABET, PAD_HEIGHT, PROMPTS, analyze, bounds, guideEdges, lettersOf, writingLines } from '../src/handwriting/practice.ts';
+import { ALPHABET, CORE_STEPS, PAD_HEIGHT, PROMPTS, analyze, bounds, guideEdges, lettersOf, writingLines } from '../src/handwriting/practice.ts';
+import { JoinEvidence, writtenJoins } from '../src/handwriting/joins.ts';
 import { BODY_HEIGHT, CAPITAL_HEIGHT, normalizePiece } from '../src/handwriting/geometry.ts';
 import { buildPersonalFont } from '../src/handwriting/buildFont.ts';
 import { paperInput } from '../src/handwriting/paperInput.ts';
 import { penPath } from '../src/handwriting/pen.ts';
 
-function specimen(prompt) {
+function specimen(prompt, connects = () => true, joinLevel = 0.1) {
   const edges = guideEdges(prompt);
-  const strokes = [], word = [];
-  for (const [i, char] of lettersOf(prompt).entries()) {
+  const chars = lettersOf(prompt), strokes = [];
+  let word = [];
+  for (const [i, char] of chars.entries()) {
     const left = edges[i], width = edges[i + 1] - left;
     const height = i % 2 ? 16 : 62;
-    const points = [[0.07, 0.1], [0.31, 0.9], [0.51, 1], [0.36, 0.2], [0.59, 0], [0.77, 0.37], [0.93, 0.1]]
+    const points = [[0.07, joinLevel], [0.31, 0.9], [0.51, 1], [0.36, 0.2], [0.59, 0], [0.77, 0.37], [0.93, joinLevel]]
       .map(([x, y]) => [left + x * width, 116 - y * height]);
     if (prompt.separate) strokes.push(points);
-    else word.push(...points);
+    else {
+      if (i && !connects(chars[i - 1], char)) { strokes.push(word); word = []; }
+      word.push(...points);
+    }
     if (/[ёЁйЙ]/.test(char)) {
       strokes.push([[left + width * 0.39, 106 - height]], [[left + width * 0.55, 106 - height]]);
     }
@@ -29,6 +34,82 @@ test('каждая русская буква встречается хотя б�
   const written = PROMPTS.flatMap(lettersOf);
   for (const char of ALPHABET + ALPHABET.toUpperCase()) assert.ok(written.filter(c => c === char).length >= 2, char);
   assert.equal(new Set(PROMPTS.map(p => p.text)).size, PROMPTS.length);
+});
+
+test('52 новых упражнения продолжают старый курс и дают каждой букве следующий символ', () => {
+  assert.equal(CORE_STEPS, 48);
+  assert.equal(PROMPTS.length, 100);
+  assert.equal(PROMPTS[CORE_STEPS].text, 'бусы');
+  const outgoing = new Set(PROMPTS.filter(p => !p.separate).flatMap(p => lettersOf(p).slice(0, -1)));
+  for (const char of ALPHABET + ALPHABET.toUpperCase()) assert.ok(outgoing.has(char), char);
+});
+
+test('отрыв внутри буквы и добавленная отдельно перекладина не подменяют связь между телами букв', () => {
+  const strokes = [
+    [[1, 20], [5, 4], [12, 18], [18, 12], [23, 15], [28, 7], [34, 18], [37, 17]],
+    [[45, 19], [52, 3], [58, 20]], [[30, 3], [52, 3]], [[51, 0]]
+  ];
+  assert.deepEqual(writtenJoins(strokes, [20, 40]), [true, false]);
+  const style = new JoinEvidence();
+  style.observe('б', 'е', false); style.observe('б', 'у', false); style.observe('Б', 'а', true);
+  style.observe('а', 'б', true); style.observe('а', 'м', true); style.observe('а', 'л', false);
+  assert.equal(style.connects('б', 'а'), false);
+  assert.equal(style.connects('Б', 'у'), true);
+  assert.equal(style.connects('а', 'л'), false);
+  assert.equal(style.connects('а', 'р'), true);
+  assert.equal(style.connects('Г', 'а'), false);
+  style.observe('Б', 'а', false);
+  assert.equal(style.connects('Б', 'а'), false);
+});
+
+test('готовый шрифт из прежних 48 шагов сохраняет отрыв после «б», вход в «б» и связки между лигатурами', () => {
+  const joins = (left, right) => !'бБВГ'.includes(left) && !(left === 'м' && right === 'о');
+  const samples = Object.fromEntries(PROMPTS.slice(0, CORE_STEPS).map(p => [p.text, specimen(p, joins)]));
+  assert.throws(() => buildPersonalFont(samples), /Не завершён/);
+  const font = parse(buildPersonalFont(samples, CORE_STEPS));
+  const ligatures = font.substitution.getLigatures('liga', 'cyrl');
+  function id(text) {
+    if (text.length === 1) return font.charToGlyphIndex(text);
+    const letters = [...text].map(c => font.charToGlyphIndex(c));
+    return ligatures.find(r => String(r.sub) === String(letters)).by;
+  }
+  const contexts = font.tables.gsub.lookups[1].subtables;
+  const linked = (a, b) => contexts.some(row => row.inputCoverage[0].glyphs.includes(id(a)) && row.lookaheadCoverage[0].glyphs.includes(id(b)));
+  for (const first of ['б', 'Б', 'В', 'Г']) assert.equal(linked(first, 'а'), false, first);
+  assert.ok(linked('а', 'б'));
+  assert.ok(linked('ма', 'ма'));
+  assert.equal(linked('ам', 'ол'), false);
+  assert.ok(font.charToGlyph('б').getBoundingBox().x2 < font.charToGlyph('б').advanceWidth - 30);
+});
+
+test('дополнительное слово меняет соединение только после подтверждения и сохраняет разрывы в других парах', () => {
+  const samples = Object.fromEntries(PROMPTS.slice(0, CORE_STEPS).map(p => [p.text, specimen(p, () => false)]));
+  const prompt = PROMPTS[CORE_STEPS];
+  const next = specimen(prompt);
+  samples[prompt.text] = { ...next, accepted: false };
+  const draft = parse(buildPersonalFont(samples, CORE_STEPS));
+  assert.deepEqual(draft.tables.gsub.lookups.map(l => l.lookupType), [4]);
+  samples[prompt.text] = next;
+  const font = parse(buildPersonalFont(samples, CORE_STEPS));
+  const contexts = font.tables.gsub.lookups[1].subtables;
+  const fromBe = contexts.filter(row => row.inputCoverage[0].glyphs.includes(font.charToGlyphIndex('б')));
+  assert.ok(fromBe.some(row => row.lookaheadCoverage[0].glyphs.includes(font.charToGlyphIndex('у'))));
+  assert.ok(fromBe.every(row => !row.lookaheadCoverage[0].glyphs.includes(font.charToGlyphIndex('е'))));
+});
+
+test('стык между глифами следует высоте соединительных штрихов автора', () => {
+  function outgoingHeight(level) {
+    const samples = Object.fromEntries(PROMPTS.slice(0, CORE_STEPS).map(p => [
+      p.text, { ...specimen(p, () => true, level), cuts: guideEdges(p).slice(1, -1) }
+    ]));
+    const font = parse(buildPersonalFont(samples, CORE_STEPS));
+    const exits = font.tables.gsub.lookups[3].subtables[0];
+    const index = exits.coverage.glyphs.indexOf(font.charToGlyphIndex('а'));
+    const stroke = font.glyphs.get(exits.sequences[index][1]).path;
+    const tip = stroke.commands.filter(p => p.x >= 0);
+    return tip.reduce((sum, p) => sum + p.y, 0) / tip.length;
+  }
+  assert.ok(outgoingHeight(0.8) > outgoingHeight(0.1) + 100);
 });
 
 test('пустой образец, точка, прямая линия и незаконченная строка отдельных букв не засчитываются', () => {

@@ -2,6 +2,8 @@ import { Font, Glyph, Path } from 'opentype.js/dist/opentype.mjs';
 import { getStroke } from 'perfect-freehand';
 import { ALPHABET, PROMPTS, analyze, type Piece, type Point, type Sample, type Strokes } from './practice.ts';
 import { JOIN_HEIGHT, PEN_WIDTH, join, normalizePiece } from './geometry.ts';
+import { JoinEvidence, writtenJoins, type GlyphEdges } from './joins.ts';
+import { joiningTable } from './joiningLayout.ts';
 
 function outline(strokes: Strokes) {
   const path = new Path();
@@ -19,19 +21,25 @@ function outline(strokes: Strokes) {
   return path;
 }
 
-export function buildPersonalFont(samples: Record<string, Sample>): ArrayBuffer {
-  const examples = new Map<string, Piece[]>(), pairs = new Map<string, [Piece, Piece]>();
-  for (const prompt of PROMPTS) {
+export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps = PROMPTS.length): ArrayBuffer {
+  const examples = new Map<string, Piece[]>(), pairs = new Map<string, { joined?: [Piece, Piece]; detached?: [Piece, Piece] }>();
+  const evidence = new JoinEvidence();
+  for (const [index, prompt] of PROMPTS.entries()) {
     const sample = samples[prompt.text];
+    if (index >= requiredSteps && !sample?.accepted) continue;
     const analyzed = sample && analyze(prompt, sample);
     if (!sample?.accepted || !analyzed?.complete) throw new Error('Не завершён образец «' + prompt.text + '».');
+    const joins = prompt.separate ? [] : writtenJoins(sample.strokes, analyzed.cuts);
     for (const [i, piece] of analyzed.pieces.entries()) {
       const list = examples.get(piece.char) ?? [];
       list.push(piece);
       examples.set(piece.char, list);
       if (i && !prompt.separate) {
         const prev = analyzed.pieces[i - 1], key = prev.char + piece.char;
-        if (!pairs.has(key) || (prev.rightJoin && piece.leftJoin)) pairs.set(key, [prev, piece]);
+        const joined = joins[i - 1], pair = pairs.get(key) ?? {};
+        evidence.observe(prev.char, piece.char, joined);
+        pair[joined ? 'joined' : 'detached'] = [prev, piece];
+        pairs.set(key, pair);
       }
     }
   }
@@ -40,23 +48,28 @@ export function buildPersonalFont(samples: Record<string, Sample>): ArrayBuffer 
     new Glyph({ name: 'space', unicode: 32, advanceWidth: 265, path: new Path() })
   ];
   const ids = new Map<string, number>(), widths = new Map<string, number>();
+  const edges: GlyphEdges[] = [];
+  const joinHeights: number[] = [];
 
   function glyph(name: string, pieces: Piece[], unicode?: number) {
     const strokes: Strokes = [];
     let x = 0;
-    let previousExit: Point | undefined;
-    for (const p of pieces) {
+    let entry: Point = [0, 0], exit: Point = [0, 0];
+    for (const [i, p] of pieces.entries()) {
       const shape = normalizePiece(p, widths.get(p.char));
       for (const line of shape.strokes) strokes.push(line.map(([px, py]) => [x + px, py]));
-      const entry: Point = [x + shape.entry[0], shape.entry[1]];
-      if (previousExit) strokes.push(join(previousExit, entry));
-      else if (p.char === p.char.toLowerCase()) strokes.push(join([0, JOIN_HEIGHT], entry));
-      previousExit = [x + shape.exit[0], shape.exit[1]];
-      x += shape.width;
+      const start: Point = [x + shape.entry[0], shape.entry[1]];
+      if (i === 0) entry = start;
+      else if (evidence.connects(pieces[i - 1].char, p.char)) {
+        strokes.push(join(exit, start));
+        if (pieces[i - 1].rightJoin && p.leftJoin) joinHeights.push((exit[1] + start[1]) / 2);
+      }
+      exit = [x + shape.exit[0], shape.exit[1]];
+      x += shape.width + evidence.breakSpacing(p.char);
     }
-    if (previousExit) strokes.push(join(previousExit, [x, JOIN_HEIGHT]));
     const id = glyphs.length;
     glyphs.push(new Glyph({ name, unicode, advanceWidth: x, path: outline(strokes) }));
+    edges.push({ id, first: pieces[0].char, last: pieces[pieces.length - 1].char, entry, exit, width: x });
     return id;
   }
 
@@ -68,18 +81,16 @@ export function buildPersonalFont(samples: Record<string, Sample>): ArrayBuffer 
     widths.set(char, middle.width);
     ids.set(char, glyph('uni' + char.codePointAt(0)!.toString(16), [middle.p], char.codePointAt(0)));
   }
-  const substitutions = [...pairs].map(([pair, pieces], i) => ({
-    sub: [...pair].map(c => ids.get(c)!), by: glyph('pair' + i, pieces)
-  }));
+  const substitutions = [...pairs].map(([key, pair], i) => {
+    const pieces = (evidence.connects(key[0], key[1]) ? pair.joined : pair.detached)!;
+    return { left: ids.get(key[0])!, right: ids.get(key[1])!, glyph: glyph('pair' + i, pieces) };
+  });
+  // Для переходов между глифами берём привычную высоту стыка из написанных пар.
+  joinHeights.sort((a, b) => a - b);
+  const joinHeight = joinHeights[Math.floor(joinHeights.length / 2)] ?? JOIN_HEIGHT;
+  const layout = joiningTable(edges, substitutions, evidence, joinHeight, (name, a, b) =>
+    glyphs.push(new Glyph({ name, advanceWidth: 0, path: outline([join(a, b)]) })) - 1);
   const font = new Font({ familyName: 'Notes Personal', styleName: 'Regular', unitsPerEm: 1000, ascender: 850, descender: -220, glyphs });
-  // У opentype.js есть этот публичный метод, но в @types вместо объекта
-  // substitution объявлена функция.
-  const substitution = font.substitution as unknown as {
-    add(feature: string, rule: { sub: number[]; by: number }, script: string): void;
-  };
-  for (const rule of substitutions) {
-    substitution.add('liga', rule, 'cyrl');
-    substitution.add('liga', rule, 'DFLT');
-  }
+  Object.assign(font.tables, { gsub: layout });
   return font.toArrayBuffer();
 }
