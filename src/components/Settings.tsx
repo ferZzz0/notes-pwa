@@ -1,17 +1,13 @@
 import { useEffect, useState } from 'react';
 import { clearImages } from '../images';
 import { clearAll } from '../notes';
-import { hasWaitingVersion, serverBuildTime, updateNow } from '../update';
+import { hasDownloadedVersion, serverBuildTime, updateNow } from '../update';
 import './Settings.css';
 
 const buildFormat = new Intl.DateTimeFormat('ru', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 const formatBuild = (iso: string) => buildFormat.format(new Date(iso));
 
-// Отладка — свёрнутый раздел в настройках главного меню (раньше —
-// шестерёнка внизу экрана; её место заняли настройки листа — просьба
-// автора): какая версия у вас и какая на сервере, «Обновить» (на случай,
-// если новая версия сама не поставилась) и «Стереть все данные» — с
-// подтверждением, потому что это навсегда
+// Версии и ручная установка обычного выпуска — в настройках главного меню.
 export function DebugSection() {
   const [confirming, setConfirming] = useState(false);
   // Версия на сервере: undefined — ещё спрашиваем, null — сервер не ответил
@@ -24,13 +20,14 @@ export function DebugSection() {
   useEffect(() => {
     let alive = true;
     void serverBuildTime().then(t => alive && setServer(t));
-    void hasWaitingVersion().then(w => alive && setWaiting(w));
+    const downloaded = () => { void hasDownloadedVersion().then(w => alive && setWaiting(w)).catch(() => {}); };
+    downloaded();
+    navigator.serviceWorker?.addEventListener('controllerchange', downloaded);
     return () => {
       alive = false;
+      navigator.serviceWorker?.removeEventListener('controllerchange', downloaded);
     };
   }, []);
-
-  const newer = server && server !== __BUILD_TIME__;
 
   return (
     <div className="debug-section">
@@ -41,17 +38,17 @@ export function DebugSection() {
           ? 'Спрашиваю сервер…'
           : server === null
             ? 'Сервер не ответил.'
-            : newer
+            : server > __BUILD_TIME__
               ? `На сервере — новее, от ${formatBuild(server)}.`
-              : 'На сервере — такая же.'}
+              : server === __BUILD_TIME__ ? 'На сервере — такая же.' : `На сервере — версия от ${formatBuild(server)}.`}
         {waiting && (
           <>
             <br />
-            Новая версия уже скачана.
+            Новая версия скачана. Чтобы установить её, нажмите «Обновить».
           </>
         )}
       </p>
-      {status && <p className="debug-status">{status}</p>}
+      {status && <p className="debug-status" role="status">{status}</p>}
       <button type="button" className="debug-update" disabled={status !== null && status.endsWith('…')} onClick={() => void updateNow(setStatus)}>
         Обновить
       </button>
