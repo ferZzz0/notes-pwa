@@ -110,15 +110,23 @@
   aspect-ratio: var(--paper-aspect);
   max-height: min(48dvh, 380px);
 }
-.handwriting-pad {
-  display: block;
+.handwriting-surface {
+  position: relative;
   width: 100%;
   max-height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+.handwriting-pad {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   border-radius: 12px;
   outline: 1px solid var(--border);
   background: var(--paper);
-  touch-action: none;
-  cursor: crosshair;
+  pointer-events: none;
 }
 .handwriting-ruling { fill: none; stroke: var(--primary-line); }
 .handwriting-baseline { stroke: var(--primary-line); }
@@ -210,12 +218,13 @@
   /* Если автоповорот заблокирован, разворачиваем только мастер. Отступы от
      выреза и домашней полоски поворачиваются вместе с системой координат. */
   .handwriting-dialog.is-turned {
+    --handwriting-turn: 90deg;
     inset: 50% auto auto 50%;
     width: 100dvh;
     height: 100dvw;
     max-height: none;
     margin: 0;
-    transform: translate(-50%, -50%) rotate(90deg);
+    transform: translate(-50%, -50%) rotate(var(--handwriting-turn));
     padding: var(--safe-right) var(--safe-bottom) var(--safe-left) var(--safe-top);
   }
 }

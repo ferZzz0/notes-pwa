@@ -4,6 +4,7 @@ import { parse } from 'opentype.js/dist/opentype.mjs';
 import { ALPHABET, PAD_HEIGHT, PROMPTS, analyze, bounds, guideEdges, lettersOf, writingLines } from '../src/handwriting/practice.ts';
 import { BODY_HEIGHT, CAPITAL_HEIGHT, normalizePiece } from '../src/handwriting/geometry.ts';
 import { buildPersonalFont } from '../src/handwriting/buildFont.ts';
+import { paperInput } from '../src/handwriting/paperInput.ts';
 import { penPath } from '../src/handwriting/pen.ts';
 
 function specimen(prompt) {
@@ -54,6 +55,34 @@ test('широкая бумага вмещает слово целиком, а �
     strokes: wide.strokes.map(line => line.map(([x, y]) => [x + 500, y]))
   };
   assert.ok(analyze(prompt, moved).complete);
+});
+
+test('после поворота на 90° касания попадают в те же точки бумаги от первого до последнего штриха', () => {
+  const turned = paperInput({ left: 82.5, top: 12.25, width: 120, height: 460 }, 920, 240, true);
+  const flat = paperInput({ left: 12.25, top: 82.5, width: 460, height: 120 }, 920, 240, false);
+  assert.equal(turned.unitsPerPixel, 2);
+  for (const [onScreen, inLandscape, expected] of [
+    [[202.5, 12.25], [12.25, 82.5], [0, 0]],
+    [[172.5, 127.25], [127.25, 112.5], [230, 60]],
+    [[112.5, 357.25], [357.25, 172.5], [690, 180]],
+    [[82.5, 472.25], [472.25, 202.5], [920, 240]]
+  ]) {
+    assert.deepEqual(turned.pointAt(...onScreen), expected);
+    assert.deepEqual(flat.pointAt(...inLandscape), expected);
+  }
+});
+
+test('поля вокруг центрированного образца и выход пальца за край учитываются в обеих ориентациях', () => {
+  const turned = paperInput({ left: 20, top: 40, width: 160, height: 500 }, 800, 200, true);
+  assert.deepEqual(turned.pointAt(162.5, 40), [0, 0]);
+  assert.deepEqual(turned.pointAt(100, 290), [400, 100]);
+  assert.deepEqual(turned.pointAt(37.5, 540), [800, 200]);
+  assert.deepEqual(turned.pointAt(200, 570), [800, 0]);
+  const flat = paperInput({ left: 40, top: 10, width: 800, height: 240 }, 360, 240, false);
+  assert.deepEqual(flat.pointAt(260, 10), [0, 0]);
+  assert.deepEqual(flat.pointAt(350, 130), [90, 120]);
+  assert.deepEqual(flat.pointAt(830, 270), [360, 240]);
+  assert.equal(paperInput({ left: 0, top: 0, width: 0, height: 100 }, 360, 240, true), null);
 });
 
 test('след пера плавно проходит через образцы, сохраняя точку, концы штриха и границы маленьких петель', () => {

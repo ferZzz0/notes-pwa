@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type Ref } from 'react';
 import { PAD_HEIGHT, PAD_WIDTH, guideEdges, lettersOf, writingLines, type Point, type Prompt, type Sample } from '../handwriting/practice';
+import { paperInput } from '../handwriting/paperInput';
 import { penPath } from '../handwriting/pen';
 
 export type PadHandle = { finish: () => void };
@@ -12,15 +13,9 @@ type Props = {
   disabled: boolean;
   onWrite: (sample: Sample, redraw: boolean) => void;
 };
-type Mark = { pointer: number; original: Sample; points: Point[]; checkpoint: number; inverse: DOMMatrix; tolerance: number };
-type Divider = { pointer: number; index: number; original: Sample; cuts: number[]; inverse: DOMMatrix };
-
-function onPaper(e: globalThis.PointerEvent, inverse: DOMMatrix, width: number, height: number): Point {
-  const x = inverse.a * e.clientX + inverse.c * e.clientY + inverse.e;
-  const y = inverse.b * e.clientX + inverse.d * e.clientY + inverse.f;
-  const clip = (v: number, max: number) => Math.round(100 * Math.max(0, Math.min(max, v))) / 100;
-  return [clip(x, width), clip(y, height)];
-}
+type PaperInput = NonNullable<ReturnType<typeof paperInput>>;
+type Mark = { pointer: number; original: Sample; points: Point[]; checkpoint: number; input: PaperInput };
+type Divider = { pointer: number; index: number; original: Sample; cuts: number[]; input: PaperInput };
 
 export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled, onWrite }: Props) {
   const area = useRef<HTMLDivElement>(null), preview = useRef<SVGPathElement>(null);
@@ -83,29 +78,31 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
     };
   }, [finish]);
 
-  function down(e: PointerEvent<SVGSVGElement>) {
+  function down(e: PointerEvent<HTMLDivElement>) {
     if (disabled || mark.current || divider.current || e.button !== 0) return;
-    const matrix = e.currentTarget.getScreenCTM();
-    if (!matrix) return;
-    const inverse = matrix.inverse(), unitsPerPixel = Math.hypot(inverse.a, inverse.b);
-    const point = onPaper(e.nativeEvent, inverse, width, height);
+    const surface = e.currentTarget;
+    // В старых версиях Safari матрица SVG может не учитывать поворот диалога.
+    const turned = getComputedStyle(surface).getPropertyValue('--handwriting-turn').trim() === '90deg';
+    const input = paperInput(surface.getBoundingClientRect(), width, height, turned);
+    if (!input) return;
+    const point = input.pointAt(e.clientX, e.clientY);
     if (adjusting) {
       const index = cuts.reduce((best, x, i) => Math.abs(x - point[0]) < Math.abs(cuts[best] - point[0]) ? i : best, 0);
-      if (Math.abs(cuts[index] - point[0]) > 22 * unitsPerPixel) return;
-      divider.current = { pointer: e.pointerId, index, original: sample, cuts: [...cuts], inverse };
+      if (Math.abs(cuts[index] - point[0]) > 22 * input.unitsPerPixel) return;
+      divider.current = { pointer: e.pointerId, index, original: sample, cuts: [...cuts], input };
     } else {
       const original = { ...sample, paperHeight: height, paperWidth: width, accepted: false };
-      mark.current = { pointer: e.pointerId, original, points: [point], checkpoint: e.timeStamp, inverse, tolerance: 0.35 * unitsPerPixel };
+      mark.current = { pointer: e.pointerId, original, points: [point], checkpoint: e.timeStamp, input };
       preview.current?.setAttribute('d', penPath([point]));
       save.current({ ...original, strokes: [...original.strokes, [point]] }, false);
     }
-    e.currentTarget.setPointerCapture(e.pointerId);
+    surface.setPointerCapture(e.pointerId);
     e.preventDefault();
   }
-  function move(e: PointerEvent<SVGSVGElement>) {
+  function move(e: PointerEvent<HTMLDivElement>) {
     const split = divider.current, active = mark.current;
     if (split?.pointer === e.pointerId) {
-      const [x] = onPaper(e.nativeEvent, split.inverse, width, height);
+      const [x] = split.input.pointAt(e.clientX, e.clientY);
       const left = split.cuts[split.index - 1] ?? 0, right = split.cuts[split.index + 1] ?? width;
       split.cuts[split.index] = Math.max(left + 2, Math.min(right - 2, x));
       setMovingCuts([...split.cuts]);
@@ -113,11 +110,12 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
     if (!active || active.pointer !== e.pointerId) return;
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
     const append = (event: globalThis.PointerEvent, tolerance: number) => {
-      const p = onPaper(event, active.inverse, width, height), prev = active.points[active.points.length - 1];
+      const p = active.input.pointAt(event.clientX, event.clientY), prev = active.points[active.points.length - 1];
       if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > tolerance) active.points.push(p);
     };
-    for (const event of events) append(event, active.tolerance);
-    append(e.nativeEvent, e.type === 'pointerup' ? 0 : active.tolerance);
+    const tolerance = 0.35 * active.input.unitsPerPixel;
+    for (const event of events) append(event, tolerance);
+    append(e.nativeEvent, e.type === 'pointerup' ? 0 : tolerance);
     if (!frame.current) frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       if (mark.current) preview.current?.setAttribute('d', penPath(mark.current.points));
@@ -127,30 +125,32 @@ export function HandwritingPad({ ref, prompt, sample, cuts, adjusting, disabled,
       save.current({ ...active.original, strokes: [...active.original.strokes, active.points.slice()] }, false);
     }
   }
-  function up(e: PointerEvent<SVGSVGElement>) {
+  function up(e: PointerEvent<HTMLDivElement>) {
     if (mark.current?.pointer !== e.pointerId && divider.current?.pointer !== e.pointerId) return;
     if (e.type === 'pointerup') move(e);
     finish();
   }
   return (
     <div ref={area} className="handwriting-field" style={{ '--paper-aspect': Math.max(PAD_WIDTH / PAD_HEIGHT, (paper.paperWidth ?? PAD_WIDTH) / height) } as CSSProperties}>
-      <svg className="handwriting-pad" viewBox={`0 0 ${width} ${height}`}
-      style={{ aspectRatio: `${width} / ${height}` }}
-      role="img" aria-label={`Поле для письма. Образец «${prompt.text}»`}
-      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up}>
-      <g className="handwriting-ruling" aria-hidden="true">
-        <path d={`M0 ${guides.top}H${width}`} />
-        <path className="handwriting-baseline" d={`M0 ${guides.baseline}H${width}`} />
-      </g>
-      <g className="handwriting-hints" aria-hidden="true">
-        {chars.map((c, i) => <text key={i} x={adjusting ? ((displayed[i - 1] ?? 0) + (displayed[i] ?? width)) / 2 : (edges[i] + edges[i + 1]) / 2} y="23">{c}</text>)}
-      </g>
-      <g className="handwriting-ink">
-        {(mark.current?.original.strokes ?? sample.strokes).map((stroke, i) => <path key={i} d={penPath(stroke)} />)}
-        <path ref={preview} />
-      </g>
-      {adjusting && <g className="handwriting-dividers">{displayed.map((x, i) =>
-        <g key={i}><path d={`M${x} 31V${height - 12}`} /><circle cx={x} cy={height - 14} r="5" /></g>)}</g>}
-    </svg></div>
+      <div className="handwriting-surface" style={{ aspectRatio: `${width} / ${height}` }}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onLostPointerCapture={up}>
+        <svg className="handwriting-pad" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="xMidYMid meet"
+          role="img" aria-label={`Поле для письма. Образец «${prompt.text}»`}>
+          <g className="handwriting-ruling" aria-hidden="true">
+            <path d={`M0 ${guides.top}H${width}`} />
+            <path className="handwriting-baseline" d={`M0 ${guides.baseline}H${width}`} />
+          </g>
+          <g className="handwriting-hints" aria-hidden="true">
+            {chars.map((c, i) => <text key={i} x={adjusting ? ((displayed[i - 1] ?? 0) + (displayed[i] ?? width)) / 2 : (edges[i] + edges[i + 1]) / 2} y="23">{c}</text>)}
+          </g>
+          <g className="handwriting-ink">
+            {(mark.current?.original.strokes ?? sample.strokes).map((stroke, i) => <path key={i} d={penPath(stroke)} />)}
+            <path ref={preview} />
+          </g>
+          {adjusting && <g className="handwriting-dividers">{displayed.map((x, i) =>
+            <g key={i}><path d={`M${x} 31V${height - 12}`} /><circle cx={x} cy={height - 14} r="5" /></g>)}</g>}
+        </svg>
+      </div>
+    </div>
   );
 }
