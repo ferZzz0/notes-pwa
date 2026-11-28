@@ -49,12 +49,15 @@
 }
 .handwriting-dialog button:disabled { opacity: 0.45; cursor: default; }
 .handwriting-dialog button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.handwriting-header h1:focus { outline: none; }
 .handwriting-dialog .handwriting-close {
   display: grid;
   place-items: center;
   width: 44px;
   padding: 0;
+  border: 0;
   border-radius: 50%;
+  background: transparent;
 }
 .handwriting-dialog .handwriting-turn {
   display: none;

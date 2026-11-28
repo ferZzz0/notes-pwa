@@ -32,11 +32,8 @@ export type CanvasHandle = {
   showHome: () => void;
   // Какая часть мира сейчас на экране
   visibleRect: () => Rect;
-  // Плавно сдвинуть камеру на (dx, dy) экранных px; промис — когда сдвинулась
-  panBy: (dx: number, dy: number) => Promise<void>;
-  // Сдвинуть сразу, без анимации, по свежим границам листа (их только что
-  // поменяли пропсы — например, лист удлинили под клавиатуру)
-  jump: (dx: number, dy: number) => void;
+  // Показать прямоугольник в экранных координатах над клавиатурой и панелью.
+  reveal: (rect: DOMRectReadOnly, bottomLimit: number) => void;
   // Во сколько раз лист сейчас крупнее стартового вида (1 — как в начале)
   zoom: () => number;
 };
@@ -111,6 +108,15 @@ const MIN_SPEED = 0.02; // px/мс — медленнее инерция ост�
 const MAX_SPEED = 3; // px/мс — быстрее бросок не разгоняет
 
 const clamp = (v: number, min: number, max: number) => Math.min(Math.max(v, min), max);
+// Если строка уже видна с полями, лист остаётся на месте. Очень крупная
+// буква может быть выше всего окна над клавиатурой — показываем её середину.
+function revealDelta(start: number, end: number, low: number, high: number): number {
+  if (high <= low) return 0;
+  const spare = (high - low) - (end - start);
+  if (spare < 0) return (low + high - start - end) / 2;
+  const margin = Math.min(24, spare / 2);
+  return clamp(0, low + margin - start, high - margin - end);
+}
 const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const dist = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -163,8 +169,7 @@ export function Canvas({
       goHome: (h, duration) => apiRef.current?.goHome(h, duration) ?? Promise.resolve(),
       showHome: () => apiRef.current?.showHome(),
       visibleRect: () => apiRef.current!.visibleRect(),
-      panBy: (dx, dy) => apiRef.current?.panBy(dx, dy) ?? Promise.resolve(),
-      jump: (dx, dy) => apiRef.current?.jump(dx, dy),
+      reveal: (rect, bottomLimit) => apiRef.current?.reveal(rect, bottomLimit),
       zoom: () => apiRef.current?.zoom() ?? 1
     }),
     []
@@ -405,8 +410,15 @@ export function Canvas({
       },
       visibleRect: () => ({ x: -cam.x / cam.scale, y: -cam.y / cam.scale, w: size.w / cam.scale, h: size.h / cam.scale }),
       zoom: () => cam.scale / homeCamera().scale,
-      panBy: (dx, dy) => animateTo({ ...cam, x: cam.x + dx, y: cam.y + dy }, 250),
-      jump: (dx, dy) => {
+      reveal: (rect, bottomLimit) => {
+        const vv = window.visualViewport;
+        const left = Math.max(origin.x + ins.left, vv?.offsetLeft ?? 0);
+        const top = Math.max(origin.y + ins.top, vv?.offsetTop ?? 0);
+        const right = Math.min(origin.x + size.w - ins.right, vv ? vv.offsetLeft + vv.width : Infinity);
+        const bottom = Math.min(origin.y + size.h - ins.bottom, vv ? vv.offsetTop + vv.height : Infinity, bottomLimit);
+        const dx = revealDelta(rect.left, rect.right, left, right);
+        const dy = revealDelta(rect.top, rect.bottom, top, bottom);
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
         bounds = computeBounds();
         stop();
         set({ ...cam, x: cam.x + dx, y: cam.y + dy });
@@ -436,13 +448,11 @@ export function Canvas({
         flush();
         return;
       }
-      // Поворот экрана (и любое другое изменение размера) — всегда начало
-      // листа в стандартном размере, даже если лист приблизили или он вырос
-      // (просьба автора). На iPhone размер при повороте меняется в несколько
-      // шагов, поэтому так — на каждом шаге
+      // При повороте экрана возвращаем начало листа в стандартном размере.
+      // Некоторые клавиатуры меняют только высоту окна во время набора.
       cancelDrawing();
       stop();
-      set(homeCamera());
+      set(size.w === prev.w && isEditable(document.activeElement) ? cam : homeCamera());
       flush();
     };
 

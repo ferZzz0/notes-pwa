@@ -244,6 +244,27 @@ test('среди фрагментов слов для «о» сохраняет�
   assert.equal(chooseWordLetter([open]).strokes, open.strokes);
 });
 
+test('из слов для «ш» выбираются три стойки, даже если несколько раз разделитель захватил соседнюю', () => {
+  const word = {
+    strokes: [
+      [[2, 65], [0, 78], [7, 84], [17, 82], [33, 63], [47, 37], [59, 1]],
+      [[88, 5], [69, 48], [57, 81], [65, 80], [103, 42], [95, 47], [89, 85], [95, 88],
+        [109, 81], [137, 38], [130, 82], [143, 69], [172, 35], [165, 84], [169, 88], [198, 39],
+        [192, 84], [200, 79], [231, 41], [222, 86], [229, 85], [255, 44], [255, 39], [270, 38],
+        [282, 44], [282, 58], [261, 83], [253, 79], [253, 55], [256, 44], [269, 38], [283, 44],
+        [280, 60], [284, 72], [294, 81], [310, 83], [321, 80]],
+      [[12, 28], [29, 27], [69, 13], [106, 6], [116, 3]]
+    ]
+  };
+  const good = analyze({ text: 'Паша', separate: false }, word).pieces[2];
+  assert.equal(good.char, 'ш');
+  const neighboringStem = [[118, 44], [115, 84], ...good.strokes[0]];
+  const extra = { char: 'ш', strokes: [neighboringStem], rightJoin: good.rightJoin };
+  const candidates = [extra, extra, extra, good];
+  assert.equal(chooseWordLetter(candidates).strokes, good.strokes);
+  assert.equal(chooseWordLetter([extra]).strokes, extra.strokes);
+});
+
 test('разрезанный овал на краю слова восстанавливается из исходного движения пера с обеих сторон', () => {
   const ring = Array.from({ length: 33 }, (_, i) => [28 + 20 * Math.cos(i * Math.PI / 16), 68 + 23 * Math.sin(i * Math.PI / 16)]);
   const stroke = [...ring, [67, 90], [79, 57], [90, 86]];
@@ -339,6 +360,26 @@ test('для незнакомого «По» один штрих проходи�
   const bridges = [];
   joiningTable(letters, style, (from, to) => { bridges.push([from, to]); return 4; });
   assert.deepEqual(bridges, [[[-36, 245], [41, 330]]]);
+});
+
+test('в «ел» перемычка продолжает хвост «е» и входит в начальный штрих «л», сохраняя открытую нижнюю дугу', () => {
+  // Петля и открытая чаша «е», затем входной крючок «л» из «белка».
+  const e = { char: 'е', strokes: [[[0, 54], [18, 50], [40, 35], [54, 13], [52, 4], [40, 3],
+    [23, 18], [9, 46], [6, 70], [12, 81], [33, 83], [54, 80], [72, 72], [90, 58]]] };
+  const l = { char: 'л', strokes: [[[7, 58], [1, 74], [0, 82], [10, 82], [25, 68], [43, 42],
+    [68, 3], [60, 44], [49, 76], [52, 84], [66, 82], [86, 70]]] };
+  const style = new JoinEvidence();
+  style.observe('е', 'л', true);
+  style.observe('е', 'е', false);
+  for (const height of [50, 320]) {
+    const left = normalizePiece(e, { exit: height }), right = normalizePiece(l, { entry: height });
+    const bridges = [];
+    joiningTable([{ ...left, char: 'е', id: 2 }, { ...right, char: 'л', id: 3 }], style, (a, b) => {
+      bridges.push([a, b]); return 4;
+    });
+    const [x, y] = left.strokes[0].at(-1);
+    assert.deepEqual(bridges, [[[x - left.width, y], right.strokes[0][0]]]);
+  }
 });
 
 test('готовый шрифт из прежних 48 шагов сохраняет отрыв после «б», вход в «б» и связки в середине слов', () => {

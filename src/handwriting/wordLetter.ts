@@ -68,12 +68,41 @@ function overlap(a: Example, b: Example) {
   return a.pixels.reduce((hits, i) => hits + b.nearby[i], 0) / a.pixels.length;
 }
 
+// Стойки слитной «ш» могут быть написаны одним движением. Считаем проходы
+// пера вниз через тело буквы. Между ними нужен подъём примерно на полбуквы,
+// чтобы дрожание пальца и маленькие крючки не считались отдельной стойкой.
+function downstrokes(piece: Piece): number {
+  const { height, y0 } = bounds(piece.strokes);
+  const travel = height / 2;
+  let count = 0;
+  for (const line of piece.strokes) {
+    if (!line.length) continue;
+    let turningY = line[0][1], atBottom = false;
+    for (const [, y] of line) {
+      if (atBottom) {
+        turningY = Math.max(turningY, y);
+        if (turningY - y >= travel) { turningY = y; atBottom = false; }
+      } else {
+        turningY = Math.min(turningY, y);
+        if (y - turningY >= travel && y >= y0 + height * 0.65) {
+          count++; turningY = y; atBottom = true;
+        }
+      }
+    }
+  }
+  return count;
+}
+
 export function chooseWordLetter(pieces: Piece[]): Piece {
   const examples = pieces.map(describe);
   let pool = examples;
   if (pieces[0].char.toLowerCase() === 'о') {
     const ovals = examples.filter(e => counter(e.nearby).clear);
     if (ovals.length) pool = ovals;
+  }
+  if (pieces[0].char.toLowerCase() === 'ш') {
+    const complete = examples.filter(e => downstrokes(e.piece) === 3);
+    if (complete.length) pool = complete;
   }
   let best = pool[0], bestScore = -Infinity;
   for (const a of pool) {

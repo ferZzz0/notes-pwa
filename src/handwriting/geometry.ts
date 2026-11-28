@@ -1,6 +1,7 @@
 import { bounds, type Piece, type Point, type Strokes } from './practice.ts';
 
 export const BODY_HEIGHT = 470, CAPITAL_HEIGHT = 665, JOIN_HEIGHT = 75, PEN_WIDTH = 28;
+const SIDE_BEARING = 26;
 export type Shape = { strokes: Strokes; width: number; entry: Point; exit: Point };
 const clamp = (n: number, a: number, b: number) => Math.max(a, Math.min(b, n));
 
@@ -46,12 +47,13 @@ export function normalizePiece(piece: Piece, joinHeights?: { entry?: number; exi
   const base = bottom < 0
     ? bodyEdge(body, box.y0, box.height, top / (top - bottom), piece.guides?.baseline, false) : box.y1;
   const sy = bodyHeight / Math.max(1, base - sourceTop);
-  const naturalWidth = box.width * sy + 52;
+  const naturalWidth = box.width * sy + 2 * SIDE_BEARING;
   // Целый образец масштабируем пропорционально. Верхний предел оставляет
   // место для двух букв в координатах OpenType даже при очень длинном росчерке.
   const width = Math.round(piece.whole ? Math.min(naturalWidth, 8192) : clamp(naturalWidth, 180, upper ? 950 : 810));
-  const sx = (width - 52) / Math.max(1, box.width);
-  const xOf = (x: number) => clamp(26 + (x - box.x0) * sx, -70, width + 70);
+  const inkWidth = width - 2 * SIDE_BEARING;
+  const sx = inkWidth / Math.max(1, box.width);
+  const xOf = (x: number) => clamp(SIDE_BEARING + (x - box.x0) * sx, -70, width + 70);
   function map([x, y]: Point): Point {
     if (y < sourceTop && top > bodyHeight) return [xOf(x), bodyHeight + (top - bodyHeight) * (sourceTop - y) / (sourceTop - box.y0)];
     if (y > base && bottom < 0) return [xOf(x), bottom * (y - base) / (box.y1 - base)];
@@ -71,6 +73,22 @@ export function normalizePiece(piece: Piece, joinHeights?: { entry?: number; exi
     const captured = left ? piece.leftJoin : piece.rightJoin;
     if (captured) return map(captured);
     const learned = left ? joinHeights?.entry : joinHeights?.exit, height = learned ?? JOIN_HEIGHT;
+    // У «е» и других букв с петлёй на средней высоте может оказаться её
+    // середина. Когда у края есть настоящий вход или хвост, продолжаем его.
+    // Отдельная перекладина, замкнутый овал и точки такого конца не задают.
+    const edge = left ? SIDE_BEARING : width - SIDE_BEARING;
+    const reach = Math.max(PEN_WIDTH, Math.min(BODY_HEIGHT / 3, inkWidth / 4));
+    const lines = contours.slice(0, body.length);
+    let tip: Point | undefined, tipScore = Infinity;
+    for (const line of lines) {
+      const first = line[0], last = line.at(-1);
+      if (!first || !last || Math.hypot(first[0] - last[0], first[1] - last[1]) <= PEN_WIDTH) continue;
+      const p = left ? first : last, dx = Math.abs(p[0] - edge);
+      if (dx > reach || p[1] < -PEN_WIDTH || p[1] > BODY_HEIGHT + PEN_WIDTH || bounds([line]).height < BODY_HEIGHT / 2) continue;
+      const score = dx + Math.abs(p[1] - height) * 0.3;
+      if (score < tipScore) { tip = p; tipScore = score; }
+    }
+    if (tip) return tip;
     let nearest = contours[0][0], best = Infinity, bestMiss = Infinity;
     function consider(p: Point) {
       const dy = Math.abs(p[1] - height);
@@ -80,7 +98,7 @@ export function normalizePiece(piece: Piece, joinHeights?: { entry?: number; exi
       const score = (left ? Math.abs(p[0]) : Math.abs(width - p[0])) + dy * 0.3;
       if (miss < bestMiss || (miss === bestMiss && score < best)) { nearest = p; best = score; bestMiss = miss; }
     }
-    for (const line of contours.slice(0, body.length)) for (let i = 0; i < line.length; i++) {
+    for (const line of lines) for (let i = 0; i < line.length; i++) {
       const p = line[i], prev = line[i - 1];
       consider(p);
       if (learned !== undefined && prev && (p[1] < height) !== (prev[1] < height)) {

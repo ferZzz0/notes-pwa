@@ -2,7 +2,8 @@
 .canvas {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  /* Курсор в contenteditable не должен прокручивать само полотно в обход камеры. */
+  overflow: clip;
   background: var(--paper);
   /* Перелёт не должен выделять текст и вызывать меню долгого нажатия */
   -webkit-user-select: none;

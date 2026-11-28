@@ -33,6 +33,7 @@ import { usePortrait } from '../orientation';
 import { useNotebookDocument } from '../useNotebookDocument';
 import {
   applyToRange,
+  caretRect,
   compactRuns,
   getRange,
   runsOf,
@@ -309,8 +310,10 @@ const sideOfBlock = (b: Block): Side => (b.x < 0 ? 'left' : 'right');
 // Ширина строк по умолчанию — по размеру шрифта: мелкая надпись (на
 // приближенном листе) переносится раньше и не уходит за экран
 const widthLimitOf = (b: Block) => {
-  const own = TEXT_WIDTH * (b.textSize ?? 1);
-  return b.x < 0 ? Math.max(Math.min(MIN_TEXT_WIDTH, own), Math.min(own, -b.x - SPINE_GAP)) : own;
+  const size = b.textSize ?? 1;
+  const own = TEXT_WIDTH * size;
+  const spineScale = Math.min(1, size);
+  return b.x < 0 ? Math.max(MIN_TEXT_WIDTH * spineScale, Math.min(own, -b.x - SPINE_GAP * spineScale)) : own;
 };
 const maxWidthOf = (b: Block) => (!b.kind || b.kind === 'sticker') && b.width ? Math.min(b.width, widthLimitOf(b)) : widthLimitOf(b);
 // Уже этого (px мира) надпись ручкой не сжать
@@ -425,6 +428,8 @@ export function Notebook({ source, onMenu, onDay }: Props) {
   const toolbarTouch = useRef(-Infinity);
   // Печатают (или вот-вот откроется клавиатура): лист заранее удлинён снизу
   const [typing, setTyping] = useState(false);
+  const typingTimer = useRef(0);
+  const editingWidth = useRef(0);
   // Открытая страница; на развороте — любая из двух его страниц
   const [page, setPage] = useState(() => loadPage(source));
   const portrait = usePortrait();
@@ -447,7 +452,7 @@ export function Notebook({ source, onMenu, onDay }: Props) {
   const [content, setContent] = useState<Rect | null>(null);
   // Загрузился шрифт — тексты перестроились: перерисовка, и замер ниже
   // проходит заново
-  const [, setFontsLoaded] = useState(0);
+  const [fontsLoaded, setFontsLoaded] = useState(0);
 
   const spread = spreadOf(page);
   const editor = useNotebookDocument(source, spread);
@@ -630,7 +635,7 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     const size = Math.abs(raw - 1) < SNAP_SCALE ? 1 : Math.round(raw * 100) / 100;
     return {
       id: newBlockId(),
-      x: p.x < 0 ? Math.min(p.x - NEW_TEXT_OFFSET.x * size, -MIN_TEXT_WIDTH - SPINE_GAP) : Math.max(p.x - NEW_TEXT_OFFSET.x * size, 0),
+      x: p.x < 0 ? Math.min(p.x - NEW_TEXT_OFFSET.x * size, -(MIN_TEXT_WIDTH + SPINE_GAP) * Math.min(1, size)) : Math.max(p.x - NEW_TEXT_OFFSET.x * size, 0),
       y: Math.max(0, p.y - NEW_TEXT_OFFSET.y * size),
       text,
       ...(style.color ? { color: style.color } : {}),
@@ -841,13 +846,18 @@ export function Notebook({ source, onMenu, onDay }: Props) {
   const textTouch = useRef(-Infinity);
   useEffect(() => {
     const mark = (e: Event) => {
-      if (e.target instanceof Element && e.target.closest('.text-block.is-editing')) textTouch.current = performance.now();
+      const el = e.target instanceof Element ? e.target.closest<HTMLElement>('.text-block.is-editing') : null;
+      if (!el) return;
+      textTouch.current = performance.now();
+      if (e.type !== 'pointerdown') scheduleCaret();
     };
     document.addEventListener('pointerdown', mark, true);
     document.addEventListener('keydown', mark, true);
+    document.addEventListener('beforeinput', mark, true);
     return () => {
       document.removeEventListener('pointerdown', mark, true);
       document.removeEventListener('keydown', mark, true);
+      document.removeEventListener('beforeinput', mark, true);
     };
   }, []);
   // Другая надпись (или никакой) — прежний кусок не в счёт; надпись, из
@@ -930,13 +940,14 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     flushSync(() => setTyping(true));
     // Клавиатура к этому времени уже открыта (её место — keyboard) или её
     // нет вовсе (компьютер) — запас больше не нужен
-    setTimeout(() => setTyping(false), TYPING_RESERVE_MS);
-    const limit = window.innerHeight * CARET_ZONE;
-    const bottom = el.getBoundingClientRect().bottom;
-    if (bottom > limit) canvas.current?.jump(0, limit - bottom);
+    clearTimeout(typingTimer.current);
+    typingTimer.current = window.setTimeout(() => setTyping(false), TYPING_RESERVE_MS);
+    const end = range?.end ?? textLength(el);
+    panCaret.current = null;
+    revealCaret(el, end, window.innerHeight * CARET_ZONE);
     el.focus({ preventScroll: true });
-    const end = textLength(el);
     setRange(el, range ?? { start: end, end });
+    scheduleCaret();
   };
 
   // Пока открыт список на панели (шрифт, эффект, цвет…), курсора и выделения
@@ -1175,26 +1186,32 @@ export function Notebook({ source, onMenu, onDay }: Props) {
   // Клавиатура телефона закрывает низ экрана (видимая часть —
   // visualViewport), а над ней — панель надписи: если строка, где пишут,
   // оказалась под ними, сдвигаем лист
-  const keepVisible = (el: HTMLElement) => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const r = el.getBoundingClientRect();
-    // Над панелью — ещё и кнопки отмены
-    const bar = (document.querySelector('.toolbar-history') ?? document.querySelector('.text-toolbar'))?.getBoundingClientRect();
-    const top = vv.offsetTop + 24;
-    const bottom = Math.min(vv.offsetTop + vv.height, bar ? bar.top : Infinity) - 24;
-    // У длинного текста следим за низом, но не дальше 60% видимой высоты
-    const watched = Math.min(r.bottom, r.top + vv.height * 0.6);
-    const dy = watched > bottom ? bottom - watched : r.top < top ? top - r.top : 0;
-    if (dy) void canvas.current?.panBy(0, dy).then(() => redrawCaret(el));
+  const revealCaret = (el: HTMLElement, position?: number, bottomLimit = Infinity) => {
+    const rect = caretRect(el, position);
+    if (!rect) return;
+    const bar = document.querySelector('.toolbar-history') ?? document.querySelector('.text-toolbar');
+    canvas.current?.reveal(rect, Math.min(bottomLimit, bar?.getBoundingClientRect().top ?? Infinity));
+  };
+
+  const caretFrame = useRef(0);
+  const scheduleCaret = () => {
+    if (caretFrame.current) return;
+    caretFrame.current = requestAnimationFrame(() => {
+      caretFrame.current = 0;
+      const el = document.activeElement;
+      if (isEditor(el) && !panCaret.current) revealCaret(el);
+    });
   };
 
   // Лист сдвинулся под полем ввода — iOS может оставить курсор на старом
   // месте; то же выделение заново заставляет его перерисоваться
   const redrawCaret = (el: HTMLElement) => {
     if (document.activeElement !== el || el.dataset.composing) return;
-    const range = getRange(el);
-    if (range) setRange(el, range);
+    const sel = window.getSelection();
+    if (!sel || !el.contains(sel.anchorNode) || !el.contains(sel.focusNode)) return;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = sel;
+    sel.removeAllRanges();
+    sel.setBaseAndExtent(anchorNode!, anchorOffset, focusNode!, focusOffset);
   };
 
   // Лист двигают, пока печатают: iOS рисует курсор поверх страницы сам и
@@ -1202,26 +1219,21 @@ export function Notebook({ source, onMenu, onDay }: Props) {
   // transform, для iOS текст «не двигался»; спрятать курсор цветом нельзя —
   // iOS его не подхватывает). Поэтому, пока лист двигают пальцами,
   // выделения в надписи нет вовсе (нет и курсора), а когда палец отпустили —
-  // то же выделение снова, и курсор встаёт у текста. Надпись за экраном —
-  // выделение ждёт, пока она вернётся (иначе iOS прокрутила бы к ней экран)
+  // то же выделение снова. Клавиатуре нужна точка вставки даже за экраном.
+  // Полотно обрезано через overflow: clip, а строку покажет следующий ввод.
   const panCaret = useRef<{ el: HTMLElement; range: TextRange } | null>(null);
-  const onScreen = (el: HTMLElement) => {
-    const r = el.getBoundingClientRect();
+  const onScreen = (r: DOMRectReadOnly) => {
     const vv = window.visualViewport;
+    const left = vv?.offsetLeft ?? 0;
     const top = vv?.offsetTop ?? 0;
     const bottom = top + (vv?.height ?? window.innerHeight);
-    return r.bottom > top && r.top < bottom && r.right > 0 && r.left < window.innerWidth;
+    return r.bottom >= top && r.top < bottom && r.right >= left && r.left < left + (vv?.width ?? window.innerWidth);
   };
   const restoreCaret = () => {
     const saved = panCaret.current;
     if (!saved) return;
-    if (document.activeElement !== saved.el) {
-      panCaret.current = null;
-      return;
-    }
-    if (!onScreen(saved.el)) return;
     panCaret.current = null;
-    setRange(saved.el, saved.range);
+    if (document.activeElement === saved.el) setRange(saved.el, saved.range);
   };
   const onPanStart = () => {
     const el = document.activeElement;
@@ -1253,13 +1265,12 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     // Лист двигает само приложение (строка над клавиатурой, возврат в
     // границы), а печатать при этом можно — выделение не снимаем, а ставим
     // заново на каждом кадре: курсор идёт вместе с текстом
-    if (!panCaret.current && onScreen(now)) redrawCaret(now);
+    if (!panCaret.current && onScreen(now.getBoundingClientRect())) redrawCaret(now);
     clearTimeout(caretTimer.current);
     caretTimer.current = window.setTimeout(() => {
       const el = document.activeElement;
       if (!isEditor(el)) return;
-      if (panCaret.current) restoreCaret();
-      else if (onScreen(el)) redrawCaret(el);
+      if (!panCaret.current && onScreen(el.getBoundingClientRect())) redrawCaret(el);
     }, CARET_SETTLE_MS);
   };
 
@@ -1271,9 +1282,12 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     if (!vv) return;
     const onChange = () => {
       // iOS всё-таки сдвинул экран под клавиатуру — возвращаем: со сдвигом он
-      // рисует курсор не на месте, а строку над клавиатурой и так держит keepVisible
+      // рисует курсор не на месте, а строку над клавиатурой держит камера
       const el = document.activeElement;
-      if ((vv.offsetTop > 0 || window.scrollY > 0) && isEditor(el)) window.scrollTo(0, 0);
+      if (isEditor(el)) {
+        if (vv.offsetTop || vv.offsetLeft || window.scrollY || window.scrollX) window.scrollTo(0, 0);
+        scheduleCaret();
+      }
       setKeyboard(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
     };
     vv.addEventListener('resize', onChange);
@@ -1284,11 +1298,16 @@ export function Notebook({ source, onMenu, onDay }: Props) {
     };
   }, []);
 
-  // Клавиатура открылась (лист уже удлинён) — поднимаем строку над ней
+  // Панель могла переместиться после события visualViewport или смены шрифта.
   useEffect(() => {
-    const el = document.activeElement;
-    if (keyboard > 0 && isEditor(el)) keepVisible(el);
-  }, [keyboard]);
+    if (focused) scheduleCaret();
+  }, [focused, keyboard, toolbarHeight, fontsLoaded]);
+
+  useEffect(() => () => {
+    cancelAnimationFrame(caretFrame.current);
+    clearTimeout(caretTimer.current);
+    clearTimeout(typingTimer.current);
+  }, []);
 
   useEffect(() => {
     const onLoad = () => setFontsLoaded(n => n + 1);
@@ -1322,13 +1341,22 @@ export function Notebook({ source, onMenu, onDay }: Props) {
   // экрана — здесь ещё раз, уже с новым видом). Ждём кадр: flushSync нельзя
   // звать из эффекта
   useEffect(() => {
-    if (portrait === singleView) return;
-    const frame = requestAnimationFrame(() => {
-      flushSync(() => setSingle(portrait));
-      canvas.current?.showHome();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [portrait]);
+    let frame = 0;
+    const sync = () => {
+      cancelAnimationFrame(frame);
+      if (portrait === singleView) return;
+      // Клавиатура может сделать окно ниже его ширины без поворота телефона.
+      if (isEditor(document.activeElement) && window.innerWidth === editingWidth.current) return;
+      frame = requestAnimationFrame(() => {
+        editingWidth.current = window.innerWidth;
+        flushSync(() => setSingle(portrait));
+        canvas.current?.showHome();
+      });
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', sync); };
+  }, [portrait, singleView]);
 
   // Перелистывание половины листа через корешок; промис — когда лист лёг
   const turnSheet = (dir: FlipDir, from: number, to: number) => {
@@ -1657,11 +1685,9 @@ export function Notebook({ source, onMenu, onDay }: Props) {
         bounded={!transit}
         // Нижнюю часть бумаги можно поднять из-под клавиатуры или инструментов рисования.
         extraBottom={
-          keyboard > 0
-            ? keyboard + (selectedBlock ? toolbarHeight + 16 + HISTORY_ROW : 0)
-            : typing
-              ? Math.round(window.innerHeight * KEYBOARD_GUESS)
-              : drawing ? drawingHeight + 16 + HISTORY_ROW : 0
+          keyboard > 0 || focused || typing
+            ? (keyboard || (typing ? Math.round(window.innerHeight * KEYBOARD_GUESS) : 0)) + toolbarHeight + 16 + HISTORY_ROW
+            : drawing ? drawingHeight + 16 + HISTORY_ROW : 0
         }
         locked={turning}
         onDraw={drawing ? (p, scale) => inkLayer.current?.start(p, scale, canvas.current!.visibleRect()) : undefined}
@@ -1718,15 +1744,15 @@ export function Notebook({ source, onMenu, onDay }: Props) {
                     editing={focused === b.id}
                     onContent={setRuns}
                     onBlur={dropIfEmpty}
-                    onFocus={(id, el) => {
+                    onFocus={id => {
                       // Снова печатают — список уже не держит надпись вне ввода
                       menuHold.current = null;
+                      editingWidth.current = window.innerWidth;
                       textBefore.current.set(id, { text: b.text, runs: b.runs });
                       setSelected(id);
                       setFocused(id);
-                      setTimeout(() => keepVisible(el), 350);
                     }}
-                    onInput={el => requestAnimationFrame(() => keepVisible(el))}
+                    onInput={scheduleCaret}
                   />
                 )}
               </div>

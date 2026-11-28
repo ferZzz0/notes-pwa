@@ -224,6 +224,39 @@ export function getRange(el: HTMLElement): TextRange | null {
   return { start: Math.min(a, b), end: Math.max(a, b) };
 }
 
+// Экранное положение активного конца выделения, в том числе внутри span и
+// повёрнутой надписи. До открытия клавиатуры позицию передаём явно.
+export function caretRect(el: HTMLElement, position?: number): DOMRect | null {
+  const sel = window.getSelection();
+  const [node, offset] = position === undefined ? [sel?.focusNode, sel?.focusOffset ?? 0] as const : locate(el, position);
+  if (!node || !el.contains(node)) return null;
+  const range = document.createRange();
+  range.setStart(node, offset);
+  range.collapse(true);
+  const rect = range.getBoundingClientRect();
+  const afterBreak = node instanceof Text && node.data[offset - 1] === '\n';
+  if ((rect.height || rect.width) && !afterBreak) return rect;
+
+  // На пустой строке Chrome иногда возвращает нулевой прямоугольник, а
+  // WebKit — конец предыдущей строки. Меряем невидимый символ в копии с
+  // той же вёрсткой, сохраняя DOM ввода, выделение и историю клавиатуры.
+  const copy = el.cloneNode(true) as HTMLElement;
+  copy.removeAttribute('data-block');
+  copy.removeAttribute('contenteditable');
+  copy.inert = true;
+  copy.style.visibility = 'hidden';
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+  const [at, i] = locate(copy, position ?? offsetOf(el, node, offset));
+  range.setStart(at, i);
+  range.collapse(true);
+  range.insertNode(marker);
+  el.after(copy);
+  const measured = marker.getBoundingClientRect();
+  copy.remove();
+  return measured;
+}
+
 export function setRange(el: HTMLElement, range: TextRange): void {
   const sel = window.getSelection();
   if (!sel) return;

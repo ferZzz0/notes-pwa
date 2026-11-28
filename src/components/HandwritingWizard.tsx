@@ -90,7 +90,11 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
     } finally { pending.current = false; setBusy(false); }
   }
   function pause() {
-    void act(async () => { await session?.flush(); onClose(); });
+    void act(async () => {
+      await session?.flush();
+      dialog.current?.close();
+      onClose();
+    });
   }
   function advance() {
     if (!session) return;
@@ -130,7 +134,7 @@ function HandwritingWizard({ onClose }: { onClose: () => void }) {
       <div className="handwriting-sheet">
         <div className="handwriting-overview">
           <header className="handwriting-header">
-            <h1 id="handwriting-title">Мой почерк</h1>
+            <h1 id="handwriting-title" tabIndex={-1} autoFocus>Мой почерк</h1>
             {writing && portrait && <button type="button" className="handwriting-turn" aria-pressed={turned}
               disabled={busy} onClick={() => { pad.current?.finish(); setTurned(v => !v); }}>
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="9.5" width="17" height="10" rx="2" /><path d="M6 6.5a7.5 7.5 0 0 1 10.5-2M16.5 2v3.5H13" /></svg>
