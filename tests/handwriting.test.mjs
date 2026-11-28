@@ -95,6 +95,68 @@ test('поздняя перекладина и стойка, переходящ�
   }
 });
 
+function joinedSuffix(length, start = 70) {
+  return Array.from({ length }, (_, i) => [[0, 80], [9, 62], [22, 48], [26, 53], [20, 72], [11, 83], [15, 88], [28, 86], [38, 78]]
+    .map(([x, y]) => [start + i * 44 + x, y])).flat();
+}
+
+test('в «Полина» крышка, дописанная после слова, принадлежит «П», а выход остаётся на второй ножке', () => {
+  const left = [[8, 92], [16, 92], [22, 83], [34, 36], [37, 24]];
+  const leg = [[55, 25], [52, 56], [49, 87], [55, 89], [65, 84]];
+  const cap = [[10, 42], [27, 37], [48, 28], [68, 22], [88, 17], [108, 16]];
+  const tail = joinedSuffix(5), cuts = [68, 112, 156, 200, 244];
+  for (const joined of [true, false]) for (const delayed of [true, false]) for (const manual of [true, false]) {
+    const main = joined ? [[...leg, ...tail]] : [leg, tail];
+    const strokes = delayed ? [left, ...main, cap] : [cap, left, ...main];
+    const a = analyze({ text: 'Полина', separate: false }, { strokes, cuts: manual ? cuts : undefined });
+    assert.ok(a.complete);
+    assert.deepEqual(a.joins, [joined, true, true, true, true]);
+    assert.ok(a.pieces[0].strokes.includes(cap));
+    assert.ok(a.pieces[0].strokes.includes(left));
+    assert.equal(a.pieces[0].strokes.indexOf(cap), delayed ? 2 : 0);
+    assert.ok(bounds(a.pieces[1].strokes).y0 >= 48);
+    if (joined) assert.ok(a.pieces[0].rightJoin[1] > 78);
+    else assert.equal(a.pieces[0].rightJoin, undefined);
+  }
+  const separate = Array.from({ length: 5 }, (_, i) => joinedSuffix(1, 70 + i * 44));
+  const a = analyze({ text: 'Полина', separate: false }, { strokes: [left, leg, ...separate, cap] });
+  assert.deepEqual(a.joins, [false, false, false, false, false]);
+  assert.deepEqual(a.pieces.map(p => p.strokes), [[left, leg, cap], ...separate.map(line => [line])]);
+});
+
+test('росчерк над и под соседней буквой остаётся целым при отрыве, даже когда его проекция заходит далеко', () => {
+  const flourish = [[32, 56], [19, 62], [10, 75], [10, 84], [17, 87], [23, 81], [31, 57], [37, 30],
+    [40, 16], [47, 10], [64, 7], [84, 4], [103, 3]];
+  const tail = joinedSuffix(4, 49);
+  for (const [word, flip] of [['белка', false], ['рукав', true]]) {
+    const strokes = [flourish, tail].map(line => line.map(([x, y]) => [x, flip ? 100 - y : y]));
+    for (const cuts of [undefined, [48, 91, 135, 179]]) {
+      const a = analyze({ text: word, separate: false }, { strokes, cuts });
+      assert.ok(a.complete);
+      assert.deepEqual(a.joins, [false, true, true, true]);
+      assert.deepEqual(a.pieces[0].strokes, [strokes[0]]);
+      const b = bounds(a.pieces[1].strokes);
+      assert.ok(flip ? b.y1 <= 52 : b.y0 >= 48);
+    }
+  }
+  const head = joinedSuffix(1, 6), backwards = flourish.map(([x, y]) => [128 - x, y]);
+  for (const cuts of [undefined, [64]]) {
+    const a = analyze({ text: 'аб', separate: false }, { strokes: [head, backwards], cuts });
+    assert.deepEqual(a.joins, [false]);
+    assert.deepEqual(a.pieces.map(p => p.strokes), [[head], [backwards]]);
+  }
+});
+
+test('после возврата пера связь начинается на настоящем переходе, даже если росчерк пересёк ту же границу раньше', () => {
+  const loop = [[6, 78], [14, 46], [27, 53], [15, 80], [25, 89], [35, 81], [31, 25], [84, 20], [32, 25], [34, 77], [46, 85]];
+  const neighbor = joinedSuffix(1, 59), ink = [...loop, ...neighbor];
+  const a = analyze({ text: 'ве', separate: false }, { strokes: [ink], cuts: [55] });
+  assert.deepEqual(a.joins, [true]);
+  assert.ok(a.pieces[0].rightJoin[1] > 75);
+  assert.deepEqual(a.pieces[0].strokes[0].slice(0, loop.length), loop);
+  assert.equal(bounds(a.pieces[1].strokes).y0, 48);
+});
+
 test('прежняя ручная граница учитывается, а для отдельной буквы выбирается полный повторённый образец', () => {
   const samples = Object.fromEntries(PROMPTS.map(p => [p.text, specimen(p)]));
   for (const { text, letters } of peSpecimens()) samples[text] = { strokes: letters.flat(), accepted: true };

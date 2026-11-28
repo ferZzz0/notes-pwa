@@ -70,11 +70,22 @@ export function normalizePiece(piece: Piece, joinHeights?: { entry?: number; exi
   function anchor(left: boolean): Point {
     const captured = left ? piece.leftJoin : piece.rightJoin;
     if (captured) return map(captured);
-    const height = (left ? joinHeights?.entry : joinHeights?.exit) ?? JOIN_HEIGHT;
-    let nearest = contours[0][0], best = Infinity;
-    for (const line of contours.slice(0, body.length)) for (const p of line) {
-      const score = (left ? Math.abs(p[0]) : Math.abs(width - p[0])) + Math.abs(p[1] - height) * 0.3;
-      if (score < best) { nearest = p; best = score; }
+    const learned = left ? joinHeights?.entry : joinHeights?.exit, height = learned ?? JOIN_HEIGHT;
+    let nearest = contours[0][0], best = Infinity, bestMiss = Infinity;
+    function consider(p: Point) {
+      const dy = Math.abs(p[1] - height);
+      // Длинная верхняя планка может выступать правее ножки. Ищем место
+      // на высоте настоящего перехода, в том числе между точками пера.
+      const miss = learned === undefined ? 0 : Math.max(0, dy - PEN_WIDTH);
+      const score = (left ? Math.abs(p[0]) : Math.abs(width - p[0])) + dy * 0.3;
+      if (miss < bestMiss || (miss === bestMiss && score < best)) { nearest = p; best = score; bestMiss = miss; }
+    }
+    for (const line of contours.slice(0, body.length)) for (let i = 0; i < line.length; i++) {
+      const p = line[i], prev = line[i - 1];
+      consider(p);
+      if (learned !== undefined && prev && (p[1] < height) !== (prev[1] < height)) {
+        consider([prev[0] + (p[0] - prev[0]) * (height - prev[1]) / (p[1] - prev[1]), height]);
+      }
     }
     return nearest;
   }

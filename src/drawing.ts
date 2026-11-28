@@ -137,7 +137,7 @@ export function distanceSquared(p: InkPoint, a: InkPoint, b: InkPoint) {
   return (p[0] - a[0] - t * dx) ** 2 + (p[1] - a[1] - t * dy) ** 2;
 }
 
-function touches(a: InkPoint, b: InkPoint, u: InkPoint, v: InkPoint, radius: number) {
+export function touches(a: InkPoint, b: InkPoint, u: InkPoint, v: InkPoint, radius: number) {
   const dx = b[0] - a[0], dy = b[1] - a[1], ex = v[0] - u[0], ey = v[1] - u[1];
   const det = dx * ey - dy * ex;
   if (det) {

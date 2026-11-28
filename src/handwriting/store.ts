@@ -1,7 +1,7 @@
 import { CORE_STEPS, PROMPTS, analyze, type Sample } from './practice';
 
 const TABLE = 'practice', META = 'course-1', FONT = 'font-1';
-const FONT_VERSION = 5;
+const FONT_VERSION = 6;
 const fontFamily = (id?: string) => id ? 'NotesPersonal-' + id : 'Notes Personal';
 type Progress = { revision: number; cursor: number; furthest: number; finished: boolean; fontVersion?: number; fontId?: string };
 type SavedSample = Sample & { draft?: Sample };

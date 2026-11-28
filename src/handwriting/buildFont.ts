@@ -2,7 +2,7 @@ import { Font, Glyph, Path } from 'opentype.js/dist/opentype.mjs';
 import { getStroke } from 'perfect-freehand';
 import { ALPHABET, PROMPTS, analyze, type Piece, type Sample, type Strokes } from './practice.ts';
 import { PEN_WIDTH, join, normalizePiece } from './geometry.ts';
-import { JoinEvidence, writtenJoins, type GlyphEdges } from './joins.ts';
+import { JoinEvidence, type GlyphEdges } from './joins.ts';
 import { joiningTable } from './joiningLayout.ts';
 import { collectReferenceLetters, type ReferenceLetter } from './referenceLetters.ts';
 import { chooseWordLetter, recoverEdgeOval } from './wordLetter.ts';
@@ -35,7 +35,7 @@ export function buildPersonalFont(samples: Record<string, Sample>, requiredSteps
     const analyzed = sample && analyze(prompt, sample);
     if (!sample?.accepted || !analyzed?.complete) throw new Error('Не завершён образец «' + prompt.text + '».');
     collectReferenceLetters(references, sample, analyzed.pieces, prompt.separate);
-    const joins = prompt.separate ? [] : writtenJoins(sample.strokes, analyzed.cuts);
+    const joins = analyzed.joins;
     for (const [i, piece] of analyzed.pieces.entries()) {
       const list = examples.get(piece.char) ?? { pieces: [], entry: [], exit: [] };
       list.pieces.push(piece);

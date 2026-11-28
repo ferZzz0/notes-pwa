@@ -1,5 +1,6 @@
-import { bounds, hasLetterShape, inkGaps, writtenJoins, type Point, type Strokes } from './strokes.ts';
+import { bounds, hasLetterShape, inkGaps, penCrossings, type PenCrossing, type Point, type Strokes } from './strokes.ts';
 import { groupStrokes } from './strokeGroups.ts';
+import { crossbarSpans, splitWordStrokes } from './wordStrokes.ts';
 
 export { bounds, type Point, type Strokes } from './strokes.ts';
 export type Sample = { strokes: Strokes; paperHeight?: number; paperWidth?: number; cuts?: number[]; accepted?: boolean };
@@ -52,19 +53,21 @@ export function guideEdges(prompt: Prompt, height = PAD_HEIGHT, paperWidth = PAD
   return [left, ...divisions(chars, left, right), right];
 }
 
-export type Piece = { char: string; strokes: Strokes; guides?: ReturnType<typeof writingLines>; leftJoin?: Point; rightJoin?: Point; whole?: boolean };
-export type Analysis = { cuts: number[]; pieces: Piece[]; complete: boolean };
+export type Piece = { char: string; strokes: Strokes; guides?: ReturnType<typeof writingLines>; leftJoin?: Point; rightJoin?: Point; leftCut?: number; rightCut?: number; whole?: boolean };
+export type Analysis = { cuts: number[]; pieces: Piece[]; joins: boolean[]; complete: boolean };
 
 // Ищем узкое место между соседними буквами, обычно там проходит один
 // соединительный штрих. Границы можно поправить пальцем прямо на образце.
 function findCuts(chars: string[], strokes: Strokes, left: number, right: number) {
   if (chars.length === 1) return [];
-  const gaps = inkGaps(strokes);
+  const span = (right - left) / chars.length;
+  const joinedStems = crossbarSpans(strokes, span);
+  const betweenStems = (x: number) => joinedStems.some(s => x >= s.left && x <= s.right);
+  const gaps = inkGaps(strokes).filter(gap => !betweenStems(gap.centre));
   if (gaps.length >= chars.length - 1) {
     return gaps.sort((a, b) => b.width - a.width).slice(0, chars.length - 1).map(gap => gap.centre).sort((a, b) => a - b);
   }
   const expected = divisions(chars, left, right);
-  const span = (right - left) / chars.length;
   return expected.map(x => {
     let best = x, bestScore = Infinity;
     const range = span * 0.43;
@@ -77,7 +80,7 @@ function findCuts(chars: string[], strokes: Strokes, left: number, right: number
         crossings++;
         if (x1 < x0) backwards++;
       }
-      const score = crossings + backwards + Math.abs(k) * 0.065;
+      const score = crossings + backwards + Math.abs(k) * 0.065 + (betweenStems(cut) ? 4 : 0);
       if (score < bestScore) { bestScore = score; best = cut; }
     }
     return best;
@@ -98,8 +101,8 @@ export function sliceLetter(char: string, strokes: Strokes, left: number, right:
           const entering = forward === (edge === left);
           if (entering) { line = []; out.strokes.push(line); }
           line?.push(point);
-          if (forward && edge === left) out.leftJoin ??= point;
-          if (forward && edge === right) out.rightJoin = point;
+          if (edge === left) out.leftCut = edge;
+          if (edge === right) out.rightCut = edge;
           if (!entering) line = undefined;
         }
       }
@@ -123,40 +126,55 @@ function splitAtCuts(chars: string[], strokes: Strokes, cuts: number[], separate
   return pieces;
 }
 
-function splitAtPenLifts(chars: string[], strokes: Strokes, separate: boolean, cuts: number[], ink: ReturnType<typeof bounds>) {
+function splitAtPenLifts(chars: string[], strokes: Strokes, separate: boolean, cuts: number[], joins: (PenCrossing | undefined)[], manual: boolean, ink: ReturnType<typeof bounds>) {
   if (strokes.length < 2 || chars.length < 2) return;
-  const joins = separate ? [] : writtenJoins(strokes, cuts), runs = [chars[0]];
+  const runs = [chars[0]];
   for (let i = 1; i < chars.length; i++) {
     if (joins[i - 1]) runs[runs.length - 1] += chars[i];
     else runs.push(chars[i]);
   }
   if (runs.length < 2) return;
-  const grouped = groupStrokes(runs, strokes, [ink.x0, ...divisions(chars, ink.x0, ink.x1), ink.x1]);
-  if (!grouped || (!separate && writtenJoins(strokes, grouped.cuts).some(Boolean))) return;
-  const edges: number[] = [], pieces: Piece[] = [];
+  const grouped = groupStrokes(runs, strokes, [ink.x0, ...(manual ? cuts : divisions(chars, ink.x0, ink.x1)), ink.x1]);
+  if (!grouped || (!separate && !manual && penCrossings(strokes, grouped.cuts).some(Boolean))) return;
+  const edges: number[] = [], pieces: Piece[] = [], crossings: (PenCrossing | undefined)[] = [];
   for (const [i, group] of grouped.groups.entries()) {
-    if (i) edges.push(grouped.cuts[i - 1]);
+    if (i) {
+      edges.push(manual ? cuts[pieces.length - 1] : grouped.cuts[i - 1]);
+      crossings.push(undefined);
+    }
     if (group.text.length === 1) {
       pieces.push({ char: group.text, strokes: group.strokes });
     } else {
       const letters = [...group.text], b = bounds(group.strokes);
-      const internal = findCuts(letters, group.strokes, b.x0, b.x1);
+      const internal = manual ? cuts.slice(pieces.length, pieces.length + letters.length - 1) : findCuts(letters, group.strokes, b.x0, b.x1);
+      const transitions = penCrossings(group.strokes, internal);
       edges.push(...internal);
-      pieces.push(...splitAtCuts(letters, group.strokes, internal, false));
+      crossings.push(...transitions);
+      pieces.push(...(splitWordStrokes(letters, group.strokes, internal, transitions) ?? splitAtCuts(letters, group.strokes, internal, false)));
     }
   }
   if (edges.some((edge, i) => i > 0 && edge <= edges[i - 1]) || !pieces.every(p => hasLetterShape(p.strokes))) return;
-  return { cuts: edges, pieces };
+  return { cuts: edges, pieces, crossings };
 }
 
 export function analyze(prompt: Prompt, sample: Sample): Analysis {
   const chars = lettersOf(prompt), b = bounds(sample.strokes);
-  if (!Number.isFinite(b.x0)) return { cuts: guideEdges(prompt, sample.paperHeight, sample.paperWidth).slice(1, -1), pieces: [], complete: false };
+  if (!Number.isFinite(b.x0)) return { cuts: guideEdges(prompt, sample.paperHeight, sample.paperWidth).slice(1, -1), pieces: [], joins: [], complete: false };
   const cuts = sample.cuts ?? findCuts(chars, sample.strokes, b.x0, b.x1);
-  const grouped = !sample.cuts && splitAtPenLifts(chars, sample.strokes, prompt.separate, cuts, b);
-  const pieces = grouped ? grouped.pieces : splitAtCuts(chars, sample.strokes, cuts, prompt.separate);
+  const transitions = prompt.separate ? [] : penCrossings(sample.strokes, cuts);
+  const manualSeparate = prompt.separate && !!sample.cuts;
+  const byMovement = manualSeparate ? undefined : splitWordStrokes(chars, sample.strokes, cuts, transitions);
+  const grouped = byMovement || manualSeparate ? undefined : splitAtPenLifts(chars, sample.strokes, prompt.separate, cuts, transitions, !!sample.cuts, b);
+  const crossings = grouped ? grouped.crossings : transitions;
+  const pieces = byMovement ?? (grouped ? grouped.pieces : splitAtCuts(chars, sample.strokes, cuts, prompt.separate));
   const guides = writingLines(sample.paperHeight ?? PAD_HEIGHT);
-  for (const piece of pieces) piece.guides = guides;
+  for (const [i, piece] of pieces.entries()) {
+    piece.guides = guides;
+    // Только движение, которое действительно перешло в соседнюю букву,
+    // задаёт место стыка. Позже дописанная перекладина его не заменяет.
+    piece.leftJoin = crossings[i - 1]?.point;
+    piece.rightJoin = crossings[i]?.point;
+  }
   const complete = b.width >= chars.length * 4 && (!!grouped || pieces.every(piece => hasLetterShape(piece.strokes)));
-  return { cuts: grouped ? grouped.cuts : cuts, pieces, complete };
+  return { cuts: grouped?.cuts ?? cuts, pieces, joins: pieces.slice(1).map((_, i) => !!crossings[i]), complete };
 }

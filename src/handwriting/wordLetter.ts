@@ -30,13 +30,13 @@ function describe(piece: Piece) {
   // У целого разреза через соединение с каждой стороны одно пересечение.
   // Несколько обрезанных концов у одной границы часто означают разрез петли.
   let damage = 0, sides = 0;
-  for (const edge of [piece.leftJoin, piece.rightJoin]) {
-    if (!edge) continue;
+  for (const edge of [piece.leftCut ?? piece.leftJoin?.[0], piece.rightCut ?? piece.rightJoin?.[0]]) {
+    if (edge === undefined) continue;
     sides++;
     let ends = 0;
     for (const line of piece.strokes) {
-      if (line.length && line[0][0] === edge[0]) ends++;
-      if (line.length > 1 && line[line.length - 1][0] === edge[0]) ends++;
+      if (line.length && line[0][0] === edge) ends++;
+      if (line.length > 1 && line[line.length - 1][0] === edge) ends++;
     }
     damage += Math.max(0, ends - 1);
   }
